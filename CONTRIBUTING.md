@@ -15,8 +15,15 @@ make check MODULE=fs         # example once fs exists
 
 Checks validate membership repository-wide, then run formatting checks,
 `go mod tidy -diff`, vet, build and tests in each selected module. Unknown
-selections fail. The workspace target manages direct integration paths only.
-Keep developer overrides in go.work. Never commit a local replacement.
+selections fail. Integration go.mod files must contain no `replace`
+directives, including version overrides and forks. Go ignores a dependency's
+replacements when building a consumer. Put local overrides in the ignored
+`go.work` instead.
+
+`make workspace` adds discovered integrations and removes stale direct
+entries whose go.mod is missing. It preserves valid symlinked checkouts,
+external and nested uses, tools and workspace overrides. A symlinked
+checkout stays local and never joins the release set.
 
 For the complete CI pass on Linux amd64, install Git with SSH signing support
 (2.34+), OpenSSH, curl, tar, sha256sum and a C compiler for the race detector.

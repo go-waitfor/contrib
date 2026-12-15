@@ -72,15 +72,29 @@ func TestRequirements(t *testing.T) {
 	if err := os.Mkdir("alpha", 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, req := range []string{
-		"",
-		"require github.com/go-waitfor/waitfor v1.0.0",
-		"require github.com/go-waitfor/waitfor/v2 v2.0.0\nreplace example.org/dep => ../dep",
+	const core = "github.com/go-waitfor/waitfor/v2"
+	const valid = "require " + core + " v2.0.0\n"
+	for _, tc := range []struct {
+		name, directives, wantErr string
+	}{
+		{"valid", valid, ""},
+		{"missing", "", "require published Waitfor v2"},
+		{"v1", "require github.com/go-waitfor/waitfor v1.0.0", "require published Waitfor v2"},
+		{"local", valid + "replace example.org/dep => ../dep", "replace for example.org/dep"},
+		{"version", valid + "replace " + core + " v2.0.0 => " + core + " v2.1.0", "replace for " + core},
+		{"fork", valid + "replace " + core + " => example.org/fork/v2 v2.1.0", "replace for " + core},
 	} {
-		write(t, "alpha/go.mod", "module "+prefix+"alpha\n"+req+"\n")
-		if err := checkModule("alpha"); err == nil {
-			t.Fatalf("accepted %q", req)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, "alpha/go.mod", "module "+prefix+"alpha\n"+tc.directives+"\n")
+			err := checkModule("alpha")
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected %q, got %v", tc.wantErr, err)
+			}
+		})
 	}
 }
 
@@ -187,6 +201,40 @@ func populate(t *testing.T) {
 	metadata(t, "v1.0.0", members...)
 }
 
+func TestVersionedReplacement(t *testing.T) {
+	fixture(t)
+	populate(t)
+	commit(t, "valid integrations")
+
+	// Both UUID versions are already used by the fixture.
+	t.Setenv("GOPROXY", "off")
+	runCmd(t, "go", "-C", "bravo", "mod", "edit", "-replace=github.com/google/uuid@v1.5.0=github.com/google/uuid@v1.6.0")
+	runCmd(t, "go", "-C", "bravo", "mod", "tidy")
+	commit(t, "replace the declared UUID version")
+	for _, target := range []string{"check", "release-check"} {
+		t.Run(target, func(t *testing.T) {
+			equal(t, runCmd(t, "git", "status", "--porcelain"), "")
+			reject(t, "bravo/go.mod: replace for github.com/google/uuid is not allowed", "make", target)
+		})
+	}
+
+	runCmd(t, "git", "restore", "--source=HEAD^", "bravo/go.mod", "bravo/go.sum")
+	commit(t, "restore declared dependencies")
+	runCmd(t, "make", "check", "FULL=")
+	runCmd(t, "make", "release-check")
+}
+
+func TestWorkspaceInspectionError(t *testing.T) {
+	fixture(t)
+	if err := os.Symlink("loop", "loop"); err != nil {
+		t.Fatal(err)
+	}
+	const work = "go 1.26.0\n\nuse ./removed\nuse ./loop\n"
+	write(t, "go.work", work)
+	reject(t, "loop/go.mod", "make", "workspace")
+	equal(t, read(t, "go.work"), work)
+}
+
 func TestFoundation(t *testing.T) {
 	base := fixture(t)
 	metadata(t, "v1.0.0")
@@ -197,18 +245,47 @@ func TestFoundation(t *testing.T) {
 	populate(t)
 	equal(t, runCmd(t, "make", "modules"), strings.Join(members, "\n"))
 	runCmd(t, "go", "-C", base, "mod", "init", "example.org/external")
-	write(t, "go.work", read(t, "go.work")+"\nuse ../\nuse ./removed\nreplace example.org/x => ../x\n")
+	core := filepath.Join(base, "core")
+	if err := os.Mkdir(core, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const coreMod = "module example.org/local-core\n\ngo 1.26.0\n"
+	write(t, filepath.Join(core, "go.mod"), coreMod)
+	if err := os.Symlink(core, "local-core"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOWORK", filepath.Join(base, "repo", "go.work"))
+	write(t, "go.work", read(t, "go.work")+"\nuse ../\nuse ./local-core\nuse ./tools\nreplace example.org/x => ../x\n")
+	checkCore := func() {
+		t.Helper()
+		modules := runCmd(t, "go", "list", "-m")
+		if !slices.Contains(strings.Fields(modules), "example.org/local-core") {
+			t.Fatalf("local-core missing from workspace modules:\n%s", modules)
+		}
+	}
+	checkCore()
+	// Go cannot load a workspace containing a missing use until refresh.
+	write(t, "go.work", read(t, "go.work")+"use ./removed\n")
 	runCmd(t, "make", "workspace")
+	checkCore()
 	work := read(t, "go.work")
-	for _, path := range []string{"../\n", "./delta", "replace example.org/x => ../x"} {
+	for _, path := range []string{"../\n", "./delta", "./local-core", "./tools", "replace example.org/x => ../x"} {
 		if !strings.Contains(work, path) || strings.Contains(work, "removed") {
 			t.Fatalf("bad workspace:\n%s", work)
 		}
 	}
 	runCmd(t, "make", "workspace")
 	equal(t, read(t, "go.work"), work)
-	t.Setenv("GOWORK", filepath.Join(base, "repo", "go.work"))
-	commit(t, "three modules plus one")
+	link, err := os.Readlink("local-core")
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, link, core)
+	equal(t, read(t, filepath.Join(core, "go.mod")), coreMod)
+	equal(t, runCmd(t, "make", "modules"), strings.Join(members, "\n"))
+	sha := commit(t, "three modules plus one")
+	_, tags, _ := strings.Cut(runCmd(t, "make", "release-check"), "commit "+sha+"\n")
+	equal(t, tags, "tag alpha/v1.0.0\ntag bravo/v1.0.0\ntag charlie/v1.0.0\ntag delta/v1.0.0")
 	refs := runCmd(t, "git", "show-ref")
 	reject(t, "unknown integration", "make", "check", "MODULE=unknown")
 	runCmd(t, "make", "check", "MODULE=alpha", "FULL=")

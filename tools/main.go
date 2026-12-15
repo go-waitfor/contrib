@@ -119,10 +119,8 @@ func checkModule(dir string) error {
 	if mod.Module == nil || mod.Module.Mod.Path != want {
 		return fmt.Errorf("%s must declare module %s", path, want)
 	}
-	for _, r := range mod.Replace {
-		if r.New.Version == "" {
-			return fmt.Errorf("%s: local replace for %s", path, r.Old.Path)
-		}
+	if len(mod.Replace) > 0 {
+		return fmt.Errorf("%s: replace for %s is not allowed. Put local overrides in the ignored go.work", path, mod.Replace[0].Old.Path)
 	}
 	for _, r := range mod.Require {
 		if r.Mod.Path == "github.com/go-waitfor/waitfor/v2" && !r.Indirect &&
@@ -226,8 +224,19 @@ func workspace(dirs []string) error {
 	edit := []string{"work", "edit"}
 	for _, u := range work.Use {
 		dir := filepath.Clean(u.Path)
-		if filepath.Dir(dir) == "." && integrationDir(dir) && !slices.Contains(dirs, dir) {
+		if filepath.Dir(dir) != "." || !integrationDir(dir) || slices.Contains(dirs, dir) {
+			continue
+		}
+		// Discovery skips directory symlinks. Follow them before deciding a use is stale.
+		mod := filepath.Join(dir, "go.mod")
+		info, err := os.Stat(mod)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
 			edit = append(edit, "-dropuse="+u.Path)
+		case err != nil:
+			return err
+		case !info.Mode().IsRegular():
+			return fmt.Errorf("%s must be a regular file", mod)
 		}
 	}
 	if len(edit) > 2 {
