@@ -1,0 +1,13 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directories: ["/*"]
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: github.com/go-waitfor/waitfor/v2
+    groups:
+      waitfor-core:
+        group-by: dependency-name
+        patterns:
+          - github.com/go-waitfor/waitfor/v2

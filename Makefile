@@ -1,0 +1,34 @@
+export GOTOOLCHAIN := local
+export GOWORK := off
+export MODULE FULL
+
+repo = go -C tools run -mod=readonly .
+
+.PHONY: modules workspace check test-foundation release-check install-tools
+
+modules workspace release-check:
+	@$(repo) $@
+
+check:
+	@set -eu; dirs=$$($(repo) check); \
+	for dir in tools $$dirs; do ( \
+		echo "==> $$dir"; cd "$$dir"; \
+		files=$$(find . -name vendor -prune -o -name '*.go' -type f -exec gofmt -l {} +); \
+		if [ -n "$$files" ]; then echo "Run gofmt on $$files" >&2; exit 1; fi; \
+		go mod tidy -diff; \
+		go vet -mod=readonly ./...; \
+		go build -mod=readonly -o /dev/null ./...; \
+		flags=; if [ "$$dir" = tools ]; then flags=-short; fi; \
+		go test -mod=readonly $$flags ./...; \
+		if [ "$(FULL)" = 1 ]; then \
+			go test -mod=readonly -race $$flags ./...; \
+			golangci-lint run --no-config --modules-download-mode=readonly ./...; \
+		fi \
+	); done
+
+test-foundation:
+	multimod verify
+	go -C tools test -mod=readonly -count=1 -v ./...
+
+install-tools:
+	sh tools/install.sh
