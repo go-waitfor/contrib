@@ -1,6 +1,7 @@
 module-sets:
   stable-v1:
     version: v1.0.0
-    modules: []
+    modules:
+      - github.com/go-waitfor/contrib/fs
 excluded-modules:
   - github.com/go-waitfor/contrib/tools
