@@ -18,6 +18,17 @@ import (
 	"github.com/go-waitfor/waitfor/v2"
 )
 
+func TestReleaseVersion(t *testing.T) {
+	old := releaseVersion
+	t.Cleanup(func() { releaseVersion = old })
+	releaseVersion = "v1.9.2"
+	var stdout bytes.Buffer
+	code := run(t.Context(), []string{"--version"}, &stdout, io.Discard)
+	if code != 0 || stdout.String() != "waitfor-fs v1.9.2\n" {
+		t.Fatalf("version: exit %d, stdout %q", code, stdout.String())
+	}
+}
+
 func TestOptions(t *testing.T) {
 	c, err := parse([]string{"ready"}, io.Discard)
 	if err != nil || c != (config{timeout: 30 * time.Second, interval: time.Second, location: "file://./ready"}) {
@@ -136,7 +147,11 @@ func TestExecutable(t *testing.T) {
 	}
 
 	const unavailable = "waitfor-fs: path unavailable\n"
-	for _, name := range []string{"ready", "a+b", "a#b", "a%b", "-ready", " "} {
+	space := " "
+	if runtime.GOOS == "windows" {
+		space = "embedded space"
+	}
+	for _, name := range []string{"ready", "a+b", "a#b", "a%b", "-ready", space} {
 		write(name)
 		check(0, "", "--attempts", "1", "--", name)
 	}

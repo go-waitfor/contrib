@@ -44,13 +44,24 @@ func run(action string) error {
 	switch action {
 	case "workspace":
 		return workspace(dirs)
-	case "check", "release-check":
+	case "check", "release-check", "release-artifacts":
+		if action == "release-artifacts" && os.Getenv("MODULE") != "" {
+			return errors.New("release-artifacts builds the entire set, unset MODULE")
+		}
 		version, err := validate(dirs)
 		if err != nil {
 			return err
 		}
-		if action == "release-check" {
-			return preview(dirs, version)
+		if action != "check" {
+			r, err := preflight(dirs, version)
+			if err != nil {
+				return err
+			}
+			if action == "release-artifacts" {
+				return r.artifacts(os.Getenv("OUT"))
+			}
+			r.preview()
+			return nil
 		}
 		if name := os.Getenv("MODULE"); name != "" {
 			if !slices.Contains(dirs, name) {
@@ -228,29 +239,42 @@ func validate(dirs []string) (string, error) {
 	return v, nil
 }
 
-func preview(dirs []string, version string) error {
-	if len(dirs) == 0 {
-		return errors.New("refusing an empty release")
-	}
+type release struct {
+	dirs         []string
+	version, sha string
+}
+
+func cleanCommit() (string, error) {
 	status, err := exec.Command("git", "--no-optional-locks", "status", "--porcelain").Output()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(status) != 0 {
-		return errors.New("release preview requires a clean checkout of the reviewed commit")
-	}
-	if err := command("multimod", "verify"); err != nil {
-		return err
+		return "", errors.New("release preview requires a clean checkout of the reviewed commit")
 	}
 	sha, err := exec.Command("git", "rev-parse", "HEAD").Output()
+	return strings.TrimSpace(string(sha)), err
+}
+
+func preflight(dirs []string, version string) (release, error) {
+	if len(dirs) == 0 {
+		return release{}, errors.New("refusing an empty release")
+	}
+	sha, err := cleanCommit()
 	if err != nil {
-		return err
+		return release{}, err
 	}
-	fmt.Printf("version %s\ncommit %s", version, sha)
-	for _, dir := range dirs {
-		fmt.Printf("tag %s/%s\n", dir, version)
+	if err := command("multimod", "verify"); err != nil {
+		return release{}, err
 	}
-	return nil
+	return release{dirs, version, sha}, nil
+}
+
+func (r release) preview() {
+	fmt.Printf("version %s\ncommit %s\n", r.version, r.sha)
+	for _, dir := range r.dirs {
+		fmt.Printf("tag %s/%s\n", dir, r.version)
+	}
 }
 
 func command(name string, args ...string) error {

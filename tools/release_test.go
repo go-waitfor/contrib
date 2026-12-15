@@ -93,20 +93,25 @@ func rehearse(t *testing.T, remote, version, sha string) []string {
 	return refs
 }
 
-func testConsumer(t *testing.T, base, remote string) {
+func localModules(t *testing.T, base, remote string) {
+	t.Helper()
 	// Go knows GitHub's repository boundary. Redirect that one origin to the
-	// signed bare repo using only the fixture's temporary global Git config.
+	// local repo using only the fixture's temporary global Git config.
 	runCmd(t, "git", "config", "--file", os.Getenv("GIT_CONFIG_GLOBAL"), "url.file://"+remote+".insteadOf", "https://github.com/go-waitfor/contrib")
+	t.Setenv("GOMODCACHE", filepath.Join(base, "consumer-cache"))
+	t.Setenv("GOFLAGS", "-modcacherw") // let TempDir clean up the fresh module cache
+	t.Setenv("GONOPROXY", prefix+"*")
+	t.Setenv("GONOSUMDB", prefix+"*")
+}
+
+func testConsumer(t *testing.T, base, remote string) {
+	localModules(t, base, remote)
 	consumer := filepath.Join(base, "consumer")
 	if err := os.Mkdir(consumer, 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(consumer)
 	runCmd(t, "git", "init", "-q", "-b", "main")
-	t.Setenv("GOMODCACHE", filepath.Join(base, "consumer-cache"))
-	t.Setenv("GOFLAGS", "-modcacherw") // let TempDir clean up the fresh module cache
-	t.Setenv("GONOPROXY", prefix+"*")
-	t.Setenv("GONOSUMDB", prefix+"*")
 	write(t, "go.mod", "module example.org/consumer\n\ngo 1.26.0\n\nrequire "+prefix+"alpha v1.0.1\n")
 	write(t, "main.go", "package main\nimport \""+prefix+"alpha\"\nfunc main() { alpha.Count(nil) }\n")
 	runCmd(t, "go", "mod", "tidy")

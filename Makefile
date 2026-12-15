@@ -1,13 +1,16 @@
 export GOTOOLCHAIN := local
 export GOWORK := off
-export MODULE FULL
+export MODULE FULL OUT
 
 repo = go -C tools run -mod=readonly .
 
-.PHONY: modules workspace check test-foundation release-check install-tools
+.PHONY: modules workspace check test-foundation release-check release-artifacts install-tools
 
 modules workspace release-check:
 	@$(repo) $@
+
+release-artifacts:
+	@GOENV=off GOFLAGS= GOEXPERIMENT= GOOS= GOARCH= GOAMD64=v1 GOARM64=v8.0 CGO_ENABLED=0 $(repo) $@
 
 check:
 	@set -eu; dirs=$$($(repo) check); \

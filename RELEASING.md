@@ -60,7 +60,66 @@ test -z "$local_tags" && test -z "$remote_tags" || exit 1
 ```
 
 Stop if any proposed tag exists locally or remotely. Compare the preview
-with the approved set. Sign locally and verify every signature and target.
+with the approved set.
+
+### Prepare CLI archives
+
+Before signing, build and verify the whole set at the reviewed commit.
+On Linux amd64 with the [documented tools](CONTRIBUTING.md#commands), run
+the following from the repository root. This step also works independently
+in a clean checkout before the first tag. Only normal dependency downloads
+may need network access. Record the toolchain, version, commit and archive
+count printed by the build.
+
+```bash
+set -euo pipefail
+export GOWORK=off GOTOOLCHAIN=local
+work=$(mktemp -d)
+make -s release-check > "$work/preview"
+cat "$work/preview"
+git show-ref > "$work/refs"
+make release-artifacts OUT="$work/dist"
+(cd "$work/dist" && sha256sum -c checksums.txt)
+make -s release-check | cmp "$work/preview" -
+git show-ref | cmp "$work/refs" -
+git diff --exit-code HEAD
+test -z "$(git status --porcelain)"
+```
+
+Use a fresh absolute `OUT` under an existing directory outside the checkout.
+Leave `MODULE` unset. Each integration, including unchanged members, gets
+Linux and macOS tarballs and Windows ZIPs for amd64 and arm64. Each archive
+contains the command, its module's `LICENSE` and applicable notices.
+`checksums.txt` covers the compressed archives. To rehearse reproducibility,
+repeat with `OUT="$work/again"` using the same commit, toolchain and build
+settings, then run `diff -r "$work/dist" "$work/again"`.
+
+Extract each command into its own fresh directory to keep licenses separate.
+For example, verify the Linux amd64 filesystem command against the preview.
+
+```bash
+version=$(awk '$1=="version" {print $2}' "$work/preview")
+mkdir "$work/fs"
+tar -xzf "$work/dist/waitfor-fs_${version#v}_linux_amd64.tar.gz" -C "$work/fs"
+bin="$work/fs/waitfor-fs"
+test "$("$bin" --version)" = "waitfor-fs $version"
+"$bin" --help
+"$bin" --attempts 1 fs/LICENSE
+```
+
+The builder never runs an integration. Cross-compilation and archive
+inspection alone do not verify execution on the other platforms.
+
+If a build fails, correct the reported problem and retry with a fresh
+destination. The builder stages beside `OUT`, cleans its temporary directory
+on ordinary failure and exposes the batch in one rename. Existing paths
+are refused. After an interruption, inspect any leftover staging directory
+before removing it. If verification fails, stop before signing and rebuild
+the entire set from a clean, reviewed commit.
+
+### Sign the reviewed commit
+
+Sign locally and verify every signature and target.
 
 ```bash
 multimod tag --module-set-name stable-v1 --commit-hash "$APPROVED" --print-tags
