@@ -49,7 +49,9 @@ remotes. Public Go dependencies require access to the Go proxy.
 
 - Record the source repository and revision. Preserve original authorship,
   licenses, copyright and notices in the module, including modification
-  notices where required. Keep the root MIT license intact.
+  notices where required. Put the integration's `LICENSE` and any `NOTICE`
+  or `NOTICES` files (optionally with extensions) at the module root for
+  distribution. Keep the root MIT license intact.
 - Create `<name>/` with its own go.mod declaring
   `github.com/go-waitfor/contrib/<name>`, dependency checksums, tests and
   README. Require published `github.com/go-waitfor/waitfor/v2` directly,
@@ -59,10 +61,12 @@ remotes. Public Go dependencies require access to the Go proxy.
   successful and unavailable resources, invalid input, cancellation and
   errors callers can inspect. Prefer controlled resources and bounded waits.
 - Ship `<name>/cmd/waitfor-<name>` in the same module, using the directory
-  name even when the scheme differs. Follow [CLI.md](CLI.md). Test parsing
-  and option mapping directly. Run the executable with bounded waits and
-  assert exit codes and both streams for readiness, failure, cancellation,
-  quiet mode, help, version, invalid input and native argument edge cases.
+  name even when the scheme differs. Follow [CLI.md](CLI.md), including
+  the [private releaseVersion convention](CLI.md#version-reporting).
+  Test parsing and option mapping directly. Run the executable with bounded
+  waits and assert exit codes and both streams for readiness, failure,
+  cancellation, quiet mode, help, version, invalid input and native argument
+  edge cases.
   Document local builds, installation and working examples in the module
   README. The general-purpose CLI manages its own compiled-in integrations.
 - Add the full import path once under `module-sets.stable-v1.modules` in

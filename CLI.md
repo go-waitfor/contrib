@@ -24,7 +24,7 @@ filename `-ready`.
 | `--attempts` | `0` | Nonnegative total attempts including the first. Zero allows retries until the deadline. |
 | `--quiet` | false | Suppress wait diagnostics. Help, version and usage errors remain visible. |
 | `-h`, `--help` | | Print usage and defaults to stdout and exit 0 without a target or probe. |
-| `--version` | | Print the command name and Go module build version (`dev` when unavailable) to stdout and exit 0 without probing. |
+| `--version` | | Print the command name and version to stdout and exit 0 without probing. |
 
 ## Results
 
@@ -38,6 +38,19 @@ Diagnostics must omit raw arguments, credentials and sensitive URLs.
 SIGINT and SIGTERM cancel the wait where supported. Cancellation is
 cooperative. An in-progress operation may need to return before the
 command exits.
+
+## Version reporting
+
+Declare a private `var releaseVersion string` in each command's main package.
+Use it when nonempty. The [archive builder](RELEASING.md#prepare-cli-archives)
+sets `-X main.releaseVersion=<validated-version>` before any tag is needed.
+For example, the packaged command prints `waitfor-fs v1.0.0`.
+
+Otherwise use `Main.Version` from `debug.ReadBuildInfo` for a versioned
+`go install`. Fall back to `dev` if build information is missing
+or the version is empty or `(devel)`. Never hardcode the release version
+or read release metadata at runtime. Test the actual executable with an
+injected version and without injection.
 
 ## Implementation
 

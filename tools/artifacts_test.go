@@ -1,0 +1,210 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestDestination(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(repo)
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(base, "dangling")
+	if err := os.Symlink("absent", dangling); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"", "relative", repo, repo + "/dist", link, link + "/dist", dangling} {
+		if _, err := destination(path); err == nil {
+			t.Fatalf("accepted OUT=%q", path)
+		}
+	}
+	if _, err := destination(filepath.Join(base, "repo-dist")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestArtifactFailures(t *testing.T) {
+	fixture(t)
+	parent := t.TempDir()
+	out := "OUT=" + filepath.Join(parent, "dist")
+	rejectBatch := func(reason string, extra ...string) {
+		t.Helper()
+		reject(t, reason, append([]string{"make", "release-artifacts", out}, extra...)...)
+		if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
+			t.Fatalf("partial output or staging files: %v, %v", entries, err)
+		}
+	}
+	metadata(t, "v1.0.0")
+	rejectBatch("empty release")
+	addModule(t, "alpha", "")
+	rejectBatch("expected each integration once")
+	metadata(t, "v1.0.0", "alpha")
+	commit(t, "missing license")
+	rejectBatch("alpha/LICENSE")
+	write(t, "alpha/LICENSE", "fixture license")
+	commit(t, "valid release")
+	rejectBatch("MODULE", "MODULE=alpha")
+	rejectBatch("MODULE", "MODULE=unknown")
+	saved := t.TempDir()
+	sentinel := filepath.Join(saved, "sentinel")
+	write(t, sentinel, "preserve me")
+	reject(t, "already exists", "make", "release-artifacts", "OUT="+saved)
+	equal(t, read(t, sentinel), "preserve me")
+
+	const cmd = "alpha/cmd/waitfor-alpha"
+	write(t, cmd+"/main.go", "package library\n")
+	rejectBatch("clean checkout")
+	commit(t, "wrong package")
+	rejectBatch("expected package main at " + cmd)
+	write(t, cmd+"/main.go", "package main\nfunc main() { panic(\"never execute\") }\n")
+	// The first build succeeds. Only the second target fails to compile.
+	write(t, cmd+"/bad_linux_arm64.go", "package main\nvar _ = undefinedOnArm64\n")
+	commit(t, "break one target")
+	rejectBatch(cmd + " (linux/arm64)")
+	equal(t, runCmd(t, "git", "status", "--porcelain"), "")
+}
+
+func TestArtifactRelease(t *testing.T) {
+	src, err := filepath.Abs("../fs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := fixture(t)
+	if err := os.CopyFS("fs", os.DirFS(src)); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"alpha", "bravo"} {
+		addModule(t, dir, "")
+		write(t, dir+"/LICENSE", dir+" license\n")
+	}
+	write(t, "alpha/NOTICE", "original authors\n")
+	write(t, "alpha/NOTICE.txt", "modifications\n")
+	const version = "v1.23.4"
+	metadata(t, version, "fs", "bravo", "alpha")
+	sha := commit(t, "unpublished release")
+	refs := runCmd(t, "git", "show-ref")
+	preview := runCmd(t, "make", "-s", "release-check")
+	equal(t, runCmd(t, "git", "tag"), "")
+	first, second := filepath.Join(base, "first batch"), filepath.Join(base, "second")
+	build := func(t *testing.T, out string) {
+		t.Helper()
+		result := runCmd(t, "make", "release-artifacts", "OUT="+out)
+		if !strings.HasSuffix(result, "version "+version+"\ncommit "+sha+"\ntoolchain "+runtime.Version()+"\narchives 18") {
+			t.Fatalf("unexpected summary:\n%s", result)
+		}
+	}
+	build(t, first)
+	t.Run("ambient settings", func(t *testing.T) {
+		t.Setenv("GOFLAGS", "-tags=developer")
+		t.Setenv("GOAMD64", "v3")
+		t.Setenv("GOARM64", "v8.2")
+		t.Setenv("GOOS", "windows")
+		t.Setenv("GOARCH", "arm64")
+		build(t, second)
+	})
+	equal(t, runCmd(t, "make", "-s", "release-check"), preview)
+	equal(t, runCmd(t, "git", "show-ref"), refs)
+	equal(t, runCmd(t, "git", "status", "--porcelain"), "")
+
+	var names []string
+	for dir, docs := range map[string][]string{
+		"alpha": {"LICENSE", "NOTICE", "NOTICE.txt"}, "bravo": {"LICENSE"}, "fs": {"LICENSE"},
+	} {
+		for _, system := range []string{"linux", "darwin", "windows"} {
+			ext := ".tar.gz"
+			if system == "windows" {
+				ext = ".zip"
+			}
+			for _, arch := range []string{"amd64", "arm64"} {
+				name := "waitfor-" + dir + "_1.23.4_" + system + "_" + arch + ext
+				inspectArchive(t, filepath.Join(first, name), dir, system, arch, docs)
+				names = append(names, name)
+			}
+		}
+	}
+	slices.Sort(names)
+	var sums strings.Builder
+	for _, name := range names {
+		data := []byte(read(t, filepath.Join(first, name)))
+		fmt.Fprintf(&sums, "%x  %s\n", sha256.Sum256(data), name)
+		t.Logf("%s: %d bytes", name, len(data))
+	}
+	equal(t, read(t, filepath.Join(first, "checksums.txt")), sums.String())
+	names = append([]string{"checksums.txt"}, names...)
+	for _, dir := range []string{first, second} {
+		files, err := os.ReadDir(dir)
+		if err != nil || len(files) != len(names) {
+			t.Fatalf("%s: unexpected batch: %v, %v", dir, files, err)
+		}
+		for i, f := range files {
+			equal(t, f.Name(), names[i])
+			if dir == second && read(t, filepath.Join(first, f.Name())) != read(t, filepath.Join(second, f.Name())) {
+				t.Fatalf("%s differs across builds", f.Name())
+			}
+		}
+	}
+	t.Run("corruption", func(t *testing.T) {
+		t.Chdir(second)
+		runCmd(t, "sha256sum", "-c", "checksums.txt")
+		write(t, names[1], "corrupt")
+		reject(t, names[1]+": FAILED", "sha256sum", "-c", "checksums.txt")
+	})
+	t.Run("native", func(t *testing.T) {
+		if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+			t.Skip("native Linux amd64 smoke test")
+		}
+		smoke(t, base, first, version)
+	})
+}
+
+func smoke(t *testing.T, base, dist, version string) {
+	t.Helper()
+	bin := filepath.Join(base, "waitfor-fs")
+	runCmd(t, "tar", "-xzf", filepath.Join(dist, "waitfor-fs_1.23.4_linux_amd64.tar.gz"), "-C", base)
+	check := func(code int, args ...string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, args...)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code || (code == 0) != (stderr.Len() == 0) {
+			t.Fatalf("%v: %v, stdout %q, stderr %q", args, err, stdout.String(), stderr.String())
+		}
+		return stdout.String()
+	}
+	equal(t, check(0, "--version"), "waitfor-fs "+version+"\n")
+	if !strings.Contains(check(0, "--help"), "Usage: waitfor-fs") {
+		t.Fatal("missing usage")
+	}
+	equal(t, check(0, "--attempts", "1", "fs/LICENSE"), "")
+	equal(t, check(1, "--attempts", "1", "missing"), "")
+	equal(t, check(2), "")
+
+	// No injection. Install from a fixture-only tag after the pre-tag checks.
+	const installed = "v1.23.5"
+	runCmd(t, "git", "tag", "fs/"+installed)
+	localModules(t, base, filepath.Join(base, "repo"))
+	t.Setenv("GOBIN", filepath.Join(base, "bin"))
+	t.Chdir(base)
+	runCmd(t, "go", "install", prefix+"fs/cmd/waitfor-fs@"+installed)
+	equal(t, runCmd(t, filepath.Join(base, "bin", "waitfor-fs"), "--version"), "waitfor-fs "+installed)
+}

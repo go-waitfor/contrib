@@ -20,6 +20,19 @@ import (
 	"github.com/go-waitfor/waitfor/v2"
 )
 
+// Set by the release builder with -X main.releaseVersion.
+var releaseVersion string
+
+func version() string {
+	if releaseVersion != "" {
+		return releaseVersion
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "dev"
+}
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
@@ -107,11 +120,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "waitfor-fs:", err, "(see --help)")
 		return 2
 	case c.version:
-		version := "dev"
-		if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
-			version = info.Main.Version
-		}
-		_, _ = fmt.Fprintln(stdout, "waitfor-fs", version)
+		_, _ = fmt.Fprintln(stdout, "waitfor-fs", version())
 		return 0
 	}
 
