@@ -112,6 +112,9 @@ func testConsumer(t *testing.T, base, remote string) {
 	runCmd(t, "go", "mod", "tidy")
 	runCmd(t, "go", "build", "-mod=readonly", "./...")
 	runCmd(t, "./consumer")
+	if deps := runCmd(t, "go", "list", "-deps", "-mod=readonly", "."); strings.Contains(deps, prefix+"alpha/cmd/") {
+		t.Fatalf("library consumer includes a command:\n%s", deps)
+	}
 	graph := runCmd(t, "go", "list", "-m", "all")
 	if !slices.Contains(strings.Split(graph, "\n"), prefix+"alpha v1.0.1") ||
 		strings.Count(graph, prefix) != 1 || strings.Contains(graph, "github.com/google/uuid") || strings.Contains(graph, "=>") {

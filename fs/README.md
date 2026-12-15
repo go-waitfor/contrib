@@ -3,6 +3,41 @@
 Wait for files or directories to exist using Go 1.26 or later. Each attempt
 checks the context before calling `os.Stat`. Waitfor controls retries.
 
+## Standalone command
+
+Build and run from the contrib repository root with Go 1.26 or later.
+
+```sh
+bin=$(mktemp -d)
+GOWORK=off go -C fs build -mod=readonly -o "$bin/waitfor-fs" ./cmd/waitfor-fs
+"$bin/waitfor-fs" --attempts 1 fs/README.md
+```
+
+**Installation pending the first release.** Once published, install with
+
+```sh
+go install github.com/go-waitfor/contrib/fs/cmd/waitfor-fs@v1.0.0
+```
+
+With `waitfor-fs` on your PATH, pass one nonempty native path after flags.
+
+```sh
+waitfor-fs --timeout 20s --interval 250ms /run/app.ready
+waitfor-fs --attempts 1 'build/output file'
+waitfor-fs --quiet -- -ready
+```
+
+The command treats the path literally. Quote shell metacharacters to pass
+them unchanged. For example, `'a b'` and `'a%20b'` check different names.
+No URL decoding or shell expansion is applied to the argument. Dot segments
+and trailing separators reach the filesystem unchanged. Relative paths
+start in the working directory. On Windows use a relative path or a full
+drive path such as `C:\data\ready`. Drive-relative paths (`C:ready`),
+rooted paths without a drive, UNC paths and device paths are unsupported.
+
+Success is silent (exit 0). A failed wait exits 1 and invalid input exits 2.
+See the [command contract](../CLI.md) for defaults, output and cancellation.
+
 ## Migrate from waitfor-fs v2
 
 Change the probe import and keep your existing Waitfor v2 calls.
