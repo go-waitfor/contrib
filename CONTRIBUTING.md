@@ -10,12 +10,13 @@ installed toolchain and disables workspace resolution during validation.
 make modules                 # sorted integration directories
 make workspace               # optional, refresh the ignored go.work
 make check                   # repository checks and all integrations
-make check MODULE=fs         # example once fs exists
+make check MODULE=fs         # repository checks and filesystem integration
 ```
 
-Checks validate membership repository-wide, then run formatting checks,
-`go mod tidy -diff`, vet, build and tests in each selected module. Unknown
-selections fail. Integration go.mod files must contain no `replace`
+`make check` validates membership and command layout repository-wide.
+For each selected module it verifies command identity and ownership, then
+checks formatting and runs `go mod tidy -diff`, vet, build and tests.
+Unknown selections fail. Integration go.mod files must contain no `replace`
 directives, including version overrides and forks. Go ignores a dependency's
 replacements when building a consumer. Put local overrides in the ignored
 `go.work` instead.
@@ -57,11 +58,17 @@ remotes. Public Go dependencies require access to the Go proxy.
   with `runner, err := waitfor.New(probe.Use())`. Cover scheme registration,
   successful and unavailable resources, invalid input, cancellation and
   errors callers can inspect. Prefer controlled resources and bounded waits.
+- Ship `<name>/cmd/waitfor-<name>` in the same module, using the directory
+  name even when the scheme differs. Follow [CLI.md](CLI.md). Test parsing
+  and option mapping directly. Run the executable with bounded waits and
+  assert exit codes and both streams for readiness, failure, cancellation,
+  quiet mode, help, version, invalid input and native argument edge cases.
+  Document local builds, installation and working examples in the module
+  README. The general-purpose CLI manages its own compiled-in integrations.
 - Add the full import path once under `module-sets.stable-v1.modules` in
-  [versions.yaml](versions.yaml). Replace the initial empty list with a YAML
-  sequence. Add a README entry with name, schemes, import path and a link
-  to the module README. Document installation, explicit use and behavior
-  there. Keep versions in release metadata and CLI availability in the CLI.
+  [versions.yaml](versions.yaml). Add a README entry with name, schemes,
+  import path and a link to the module README. Document installation,
+  explicit use and behavior there. Keep versions in release metadata.
 - Run the selected and full checks above. Verify an independent consumer
   against a local tagged rehearsal or a published version as described below.
   No build, CI or release definitions need a new module name.

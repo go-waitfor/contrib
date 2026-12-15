@@ -185,7 +185,48 @@ func TestCount(t *testing.T) {
 	}
 }
 `, name))
+	dir := filepath.Join(name, "cmd", "waitfor-"+name)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "main.go"), "package main\n\nfunc main() { panic(\"do not execute during validation\") }\n")
 	runCmd(t, "go", "-C", name, "mod", "tidy")
+}
+
+func TestCommands(t *testing.T) {
+	fixture(t)
+	addModule(t, "alpha", "")
+	addModule(t, "bravo", "")
+	metadata(t, "v1.0.0", "alpha", "bravo")
+	t.Setenv("FULL", "")
+	runCmd(t, "make", "check")
+
+	const path = "bravo/cmd/waitfor-bravo"
+	if err := os.Rename(path, "bravo/cmd/waitfor-other"); err != nil {
+		t.Fatal(err)
+	}
+	commit(t, "misnamed command")
+	reject(t, path, "make", "check", "MODULE=alpha")
+	reject(t, path, "make", "release-check")
+	if err := os.Remove("bravo/cmd/waitfor-other/main.go"); err != nil {
+		t.Fatal(err)
+	}
+	commit(t, "missing command")
+	reject(t, path, "make", "check")
+	reject(t, path, "make", "release-check")
+	equal(t, runCmd(t, "git", "status", "--porcelain"), "")
+
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, path+"/main.go", "package library\n")
+	runCmd(t, "make", "check", "MODULE=alpha")
+	reject(t, "expected package main at "+path, "make", "check", "MODULE=bravo")
+	write(t, path+"/main.go", "package main\n")
+	reject(t, "function main is undeclared", "make", "check", "MODULE=bravo")
+	write(t, path+"/main.go", "package main\n\nfunc main() {}\n")
+	write(t, path+"/go.mod", "module "+prefix+path+"\n\ngo 1.26.0\n")
+	reject(t, "cannot load "+path, "make", "check", "MODULE=bravo")
 }
 
 var members = []string{"alpha", "bravo", "charlie", "delta"}

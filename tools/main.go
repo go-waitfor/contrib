@@ -58,6 +58,11 @@ func run(action string) error {
 			}
 			dirs = []string{name}
 		}
+		for _, dir := range dirs {
+			if err := checkCommand(dir); err != nil {
+				return err
+			}
+		}
 	case "modules":
 	default:
 		return fmt.Errorf("unknown command %q", action)
@@ -131,6 +136,53 @@ func checkModule(dir string) error {
 	return fmt.Errorf("%s: require published Waitfor v2 directly (minimum v2.0.0)", path)
 }
 
+func commandPath(dir string) string {
+	return "cmd/waitfor-" + dir
+}
+
+// Check the layout for every release member without loading unselected packages.
+func requireCommand(dir string) error {
+	path := filepath.Join(dir, commandPath(dir))
+	// go build ./... skips directory symlinks.
+	for _, part := range []string{filepath.Dir(path), path} {
+		info, err := os.Lstat(part)
+		if err != nil || !info.IsDir() {
+			return fmt.Errorf("%s: expected command at %s", dir, path)
+		}
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.Type().IsRegular() || name[0] == '.' || name[0] == '_' {
+			continue
+		}
+		if strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s: expected command source at %s", dir, path)
+}
+
+// Make builds ./... for selected modules, but a library would also build.
+func checkCommand(dir string) error {
+	path := commandPath(dir)
+	const format = "{{.Name}} {{.ImportPath}} {{.Module.Path}} {{.Module.Main}}"
+	cmd := exec.Command("go", "-C", dir, "list", "-mod=readonly", "-f", format, "./"+path)
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("%s: cannot load %s/%s: %w", dir, dir, path, err)
+	}
+	mod := prefix + dir
+	if strings.TrimSpace(string(out)) != "main "+mod+"/"+path+" "+mod+" true" {
+		return fmt.Errorf("%s: expected package main at %s/%s in module %s", dir, dir, path, mod)
+	}
+	return nil
+}
+
 func validate(dirs []string) (string, error) {
 	if _, err := os.Lstat("go.mod"); !errors.Is(err, os.ErrNotExist) {
 		return "", errors.New("repository root must not contain go.mod")
@@ -162,6 +214,9 @@ func validate(dirs []string) (string, error) {
 	var want []string
 	for _, dir := range dirs {
 		if err := checkModule(dir); err != nil {
+			return "", err
+		}
+		if err := requireCommand(dir); err != nil {
 			return "", err
 		}
 		want = append(want, prefix+dir)
