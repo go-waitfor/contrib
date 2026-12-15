@@ -5,9 +5,10 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+	"os/exec"
 	"strings"
 	"time"
 )
@@ -18,33 +19,39 @@ type entry struct {
 	data []byte
 }
 
-func attribution(dir string) ([]entry, error) {
-	files, err := os.ReadDir(dir)
+// Ignored files can exist in a clean checkout. Read both the names and
+// contents of the module's attribution files from the reviewed commit.
+func attribution(sha, dir string) ([]entry, error) {
+	tree, err := exec.Command("git", "ls-tree", "-z", sha+":"+dir).Output()
 	if err != nil {
-		return nil, err
-	}
-	names := []string{"LICENSE"}
-	for _, f := range files {
-		base, _, _ := strings.Cut(f.Name(), ".")
-		if base == "NOTICE" || base == "NOTICES" {
-			names = append(names, f.Name())
-		}
+		return nil, fmt.Errorf("%s: git ls-tree: %w", dir, err)
 	}
 	var docs []entry
-	for _, name := range names {
-		path := filepath.Join(dir, name)
-		info, err := os.Lstat(path)
-		if err != nil {
-			return nil, err
+	for record := range strings.SplitSeq(string(tree), "\x00") {
+		if record == "" {
+			continue
 		}
-		if !info.Mode().IsRegular() {
-			return nil, errors.New(path + " must be a regular file")
+		header, name, ok := strings.Cut(record, "\t")
+		fields := strings.Fields(header) // mode, type, object ID
+		if !ok || len(fields) != 3 {
+			return nil, fmt.Errorf("%s: invalid git ls-tree output", dir)
 		}
-		data, err := os.ReadFile(path)
+		base, _, _ := strings.Cut(name, ".")
+		if name != "LICENSE" && base != "NOTICE" && base != "NOTICES" {
+			continue
+		}
+		if fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") {
+			return nil, fmt.Errorf("%s/%s must be a regular file", dir, name)
+		}
+		data, err := exec.Command("git", "cat-file", "blob", fields[2]).Output()
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s/%s: git cat-file: %w", dir, name, err)
 		}
 		docs = append(docs, entry{name, 0644, data})
+	}
+	// Git lists regular files in byte order, so LICENSE precedes all notices.
+	if len(docs) == 0 || docs[0].name != "LICENSE" {
+		return nil, fmt.Errorf("%s/LICENSE must be committed", dir)
 	}
 	return docs, nil
 }

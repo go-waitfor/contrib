@@ -49,9 +49,10 @@ remotes. Public Go dependencies require access to the Go proxy.
 
 - Record the source repository and revision. Preserve original authorship,
   licenses, copyright and notices in the module, including modification
-  notices where required. Put the integration's `LICENSE` and any `NOTICE`
-  or `NOTICES` files (optionally with extensions) at the module root for
-  distribution. Keep the root MIT license intact.
+  notices where required. Commit the integration's `LICENSE` and any `NOTICE`
+  or `NOTICES` files (optionally with extensions) as regular files at the
+  module root. Archives take these files from the reviewed commit.
+  Keep the root MIT license intact.
 - Create `<name>/` with its own go.mod declaring
   `github.com/go-waitfor/contrib/<name>`, dependency checksums, tests and
   README. Require published `github.com/go-waitfor/waitfor/v2` directly,

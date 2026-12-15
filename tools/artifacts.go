@@ -90,7 +90,7 @@ func (r release) artifacts(out string) (err error) {
 
 	var archives []string
 	for _, dir := range r.dirs {
-		docs, err := attribution(dir)
+		docs, err := attribution(r.sha, dir)
 		if err != nil {
 			return err
 		}

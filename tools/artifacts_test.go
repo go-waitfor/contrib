@@ -40,6 +40,26 @@ func TestDestination(t *testing.T) {
 	}
 }
 
+func TestAttributionAtCommit(t *testing.T) {
+	fixture(t)
+	if err := os.Mkdir("alpha", 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, "alpha/LICENSE", "reviewed license\n")
+	sha := commit(t, "reviewed attribution")
+	write(t, "alpha/LICENSE", "later license\n")
+	write(t, "alpha/NOTICE", "later notice\n")
+	commit(t, "change attribution")
+
+	docs, err := attribution(sha, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) != 1 || docs[0].name != "LICENSE" || string(docs[0].data) != "reviewed license\n" {
+		t.Fatalf("unexpected attribution for %s: %v", sha, docs)
+	}
+}
+
 func TestArtifactFailures(t *testing.T) {
 	fixture(t)
 	parent := t.TempDir()
@@ -56,9 +76,21 @@ func TestArtifactFailures(t *testing.T) {
 	addModule(t, "alpha", "")
 	rejectBatch("expected each integration once")
 	metadata(t, "v1.0.0", "alpha")
+	write(t, "alpha/.gitignore", "/LICENSE\n")
 	commit(t, "missing license")
 	rejectBatch("alpha/LICENSE")
 	write(t, "alpha/LICENSE", "fixture license")
+	equal(t, runCmd(t, "git", "status", "--porcelain"), "")
+	rejectBatch("alpha/LICENSE")
+	runCmd(t, "git", "add", "-f", "alpha/LICENSE")
+	if err := os.Symlink("LICENSE", "alpha/NOTICE"); err != nil {
+		t.Fatal(err)
+	}
+	commit(t, "symlinked notice")
+	rejectBatch("alpha/NOTICE must be a regular file")
+	if err := os.Remove("alpha/NOTICE"); err != nil {
+		t.Fatal(err)
+	}
 	commit(t, "valid release")
 	rejectBatch("MODULE", "MODULE=alpha")
 	rejectBatch("MODULE", "MODULE=unknown")
@@ -96,6 +128,8 @@ func TestArtifactRelease(t *testing.T) {
 	}
 	write(t, "alpha/NOTICE", "original authors\n")
 	write(t, "alpha/NOTICE.txt", "modifications\n")
+	write(t, "bravo/NOTICES.out", "committed attribution\n")
+	runCmd(t, "git", "add", "-f", "bravo/NOTICES.out")
 	const version = "v1.23.4"
 	metadata(t, version, "fs", "bravo", "alpha")
 	sha := commit(t, "unpublished release")
@@ -111,6 +145,9 @@ func TestArtifactRelease(t *testing.T) {
 		}
 	}
 	build(t, first)
+	// The same ignore rule matches a committed notice above and this local file.
+	write(t, "fs/NOTICE.out", "local output must stay out of the release\n")
+	equal(t, runCmd(t, "git", "status", "--porcelain"), "")
 	t.Run("ambient settings", func(t *testing.T) {
 		t.Setenv("GOFLAGS", "-tags=developer")
 		t.Setenv("GOAMD64", "v3")
@@ -125,7 +162,9 @@ func TestArtifactRelease(t *testing.T) {
 
 	var names []string
 	for dir, docs := range map[string][]string{
-		"alpha": {"LICENSE", "NOTICE", "NOTICE.txt"}, "bravo": {"LICENSE"}, "fs": {"LICENSE"},
+		"alpha": {"LICENSE", "NOTICE", "NOTICE.txt"},
+		"bravo": {"LICENSE", "NOTICES.out"},
+		"fs":    {"LICENSE"},
 	} {
 		for _, system := range []string{"linux", "darwin", "windows"} {
 			ext := ".tar.gz"
@@ -134,7 +173,7 @@ func TestArtifactRelease(t *testing.T) {
 			}
 			for _, arch := range []string{"amd64", "arm64"} {
 				name := "waitfor-" + dir + "_1.23.4_" + system + "_" + arch + ext
-				inspectArchive(t, filepath.Join(first, name), dir, system, arch, docs)
+				inspectArchive(t, filepath.Join(second, name), dir, system, arch, docs)
 				names = append(names, name)
 			}
 		}
