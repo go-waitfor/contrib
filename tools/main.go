@@ -1,0 +1,242 @@
+// Command tools implements the repository checks shared by the Make targets.
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
+	"golang.org/x/mod/semver"
+)
+
+const prefix = "github.com/go-waitfor/contrib/"
+
+func main() {
+	log.SetFlags(0)
+	if err := os.Chdir(".."); err != nil { // invoked with go -C tools
+		log.Fatal(err)
+	}
+	if len(os.Args) != 2 {
+		log.Fatal("use the repository Make targets")
+	}
+	if err := run(os.Args[1]); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(action string) error {
+	dirs, err := discover()
+	if err != nil {
+		return err
+	}
+	if len(dirs) == 0 {
+		fmt.Fprintln(os.Stderr, "0 integrations")
+	}
+	switch action {
+	case "workspace":
+		return workspace(dirs)
+	case "check", "release-check":
+		version, err := validate(dirs)
+		if err != nil {
+			return err
+		}
+		if action == "release-check" {
+			return preview(dirs, version)
+		}
+		if name := os.Getenv("MODULE"); name != "" {
+			if !slices.Contains(dirs, name) {
+				return fmt.Errorf("unknown integration %q", name)
+			}
+			dirs = []string{name}
+		}
+	case "modules":
+	default:
+		return fmt.Errorf("unknown command %q", action)
+	}
+	for _, dir := range dirs {
+		fmt.Println(dir)
+	}
+	return nil
+}
+
+func integrationDir(name string) bool {
+	switch name {
+	case "tools", "vendor", "testdata", "fixtures", "internal":
+		return false
+	}
+	return !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "_")
+}
+
+func discover() ([]string, error) {
+	entries, err := os.ReadDir(".") // sorted by name
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || !integrationDir(name) {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(name, "go.mod"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s/go.mod must be a regular file", name)
+		}
+		dirs = append(dirs, name)
+	}
+	return dirs, nil
+}
+
+func checkModule(dir string) error {
+	path := filepath.Join(dir, "go.mod")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	mod, err := modfile.Parse(path, data, nil)
+	if err != nil {
+		return err
+	}
+	want := prefix + dir
+	if err := module.CheckPath(want); err != nil {
+		return err
+	}
+	if mod.Module == nil || mod.Module.Mod.Path != want {
+		return fmt.Errorf("%s must declare module %s", path, want)
+	}
+	for _, r := range mod.Replace {
+		if r.New.Version == "" {
+			return fmt.Errorf("%s: local replace for %s", path, r.Old.Path)
+		}
+	}
+	for _, r := range mod.Require {
+		if r.Mod.Path == "github.com/go-waitfor/waitfor/v2" && !r.Indirect &&
+			semver.Compare(r.Mod.Version, "v2.0.0") >= 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s: require published Waitfor v2 directly (minimum v2.0.0)", path)
+}
+
+func validate(dirs []string) (string, error) {
+	if _, err := os.Lstat("go.mod"); !errors.Is(err, os.ErrNotExist) {
+		return "", errors.New("repository root must not contain go.mod")
+	}
+	var cfg struct {
+		Sets map[string]struct {
+			Version string
+			Modules []string
+		} `yaml:"module-sets"`
+		Excluded []string `yaml:"excluded-modules"`
+	}
+	data, err := os.ReadFile("versions.yaml")
+	if err != nil {
+		return "", err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&cfg); err != nil {
+		return "", fmt.Errorf("versions.yaml: %w", err)
+	}
+	set, ok := cfg.Sets["stable-v1"]
+	if !ok || len(cfg.Sets) != 1 || !slices.Equal(cfg.Excluded, []string{prefix + "tools"}) {
+		return "", errors.New("versions.yaml must contain only stable-v1 and exclude only tools")
+	}
+	v := set.Version
+	if semver.Major(v) != "v1" || semver.Canonical(v) != v || semver.Prerelease(v) != "" {
+		return "", fmt.Errorf("expected a stable v1.x.y version, got %q", v)
+	}
+	var want []string
+	for _, dir := range dirs {
+		if err := checkModule(dir); err != nil {
+			return "", err
+		}
+		want = append(want, prefix+dir)
+	}
+	slices.Sort(set.Modules)
+	if !slices.Equal(set.Modules, want) {
+		return "", fmt.Errorf("versions.yaml: expected each integration once\nwant %v\n got %v", want, set.Modules)
+	}
+	return v, nil
+}
+
+func preview(dirs []string, version string) error {
+	if len(dirs) == 0 {
+		return errors.New("refusing an empty release")
+	}
+	status, err := exec.Command("git", "--no-optional-locks", "status", "--porcelain").Output()
+	if err != nil {
+		return err
+	}
+	if len(status) != 0 {
+		return errors.New("release preview requires a clean checkout of the reviewed commit")
+	}
+	if err := command("multimod", "verify"); err != nil {
+		return err
+	}
+	sha, err := exec.Command("git", "rev-parse", "HEAD").Output()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("version %s\ncommit %s", version, sha)
+	for _, dir := range dirs {
+		fmt.Printf("tag %s/%s\n", dir, version)
+	}
+	return nil
+}
+
+func command(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	return cmd.Run()
+}
+
+// Only direct integration paths belong to us. Keep other uses and directives.
+func workspace(dirs []string) error {
+	path, err := filepath.Abs("go.work")
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return command("go", append([]string{"work", "init"}, dirs...)...)
+	}
+	if err != nil {
+		return err
+	}
+	work, err := modfile.ParseWork(path, data, nil)
+	if err != nil {
+		return err
+	}
+	edit := []string{"work", "edit"}
+	for _, u := range work.Use {
+		dir := filepath.Clean(u.Path)
+		if filepath.Dir(dir) == "." && integrationDir(dir) && !slices.Contains(dirs, dir) {
+			edit = append(edit, "-dropuse="+u.Path)
+		}
+	}
+	if len(edit) > 2 {
+		if err := command("go", append(edit, path)...); err != nil {
+			return err
+		}
+	}
+	if err := os.Setenv("GOWORK", path); err != nil {
+		return err
+	}
+	return command("go", append([]string{"work", "use"}, dirs...)...)
+}
