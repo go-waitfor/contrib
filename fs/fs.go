@@ -1,3 +1,6 @@
+// Modified from go-waitfor/waitfor-fs v2.0.0 to resolve local file URLs
+// using the decoded path and preserve Windows drive letters.
+
 package fs
 
 import (
@@ -5,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/go-waitfor/waitfor/v2"
@@ -28,9 +32,26 @@ func New(u *url.URL) (waitfor.Resource, error) {
 		return nil, fmt.Errorf("%q: %w", "url", waitfor.ErrInvalidArgument)
 	}
 
-	path := strings.TrimPrefix(u.String(), "file://")
+	return &File{path: filePath(u)}, nil
+}
 
-	return &File{path}, nil
+func filePath(u *url.URL) string {
+	// Keep the original lookup for anything outside file://./ and file:///.
+	if u.Scheme != Scheme || u.Opaque != "" || u.OmitHost || u.User != nil ||
+		(u.Host != "" && u.Host != ".") || !strings.HasPrefix(u.Path, "/") ||
+		u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+		return strings.TrimPrefix(u.String(), "file://")
+	}
+
+	// Path is already decoded. Leave separators and dot segments for Stat.
+	if u.Host == "." {
+		return "." + u.Path
+	}
+	// On Windows, file:///C:/dir has a leading slash before the drive.
+	if path := u.Path[1:]; len(filepath.VolumeName(path)) == 2 && filepath.IsAbs(path) {
+		return path
+	}
+	return u.Path
 }
 
 func (f *File) Test(ctx context.Context) error {

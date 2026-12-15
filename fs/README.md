@@ -15,6 +15,11 @@ Change the probe import and keep your existing Waitfor v2 calls.
 The new module starts at v1, so its path has no major version suffix.
 Core stays at `github.com/go-waitfor/waitfor/v2`.
 
+Local file URLs now use the path decoded once by Go. In waitfor-fs v2,
+both `file://./a b` and `file://./a%20b` checked the literal filename
+`a%20b`. In contrib both check `a b`. To check a file named `a%20b`,
+escape the percent sign and use `file://./a%2520b`.
+
 **Installation pending the first release.** Once published, run
 
 ```sh
@@ -33,6 +38,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/go-waitfor/contrib/fs"
@@ -55,7 +61,8 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := runner.Test(ctx, []string{"file://" + file.Name()}, waitfor.WithAttempts(1)); err != nil {
+	location := "file://" + filepath.ToSlash(file.Name())
+	if err := runner.Test(ctx, []string{location}, waitfor.WithAttempts(1)); err != nil {
 		panic(err)
 	}
 	fmt.Println("File is ready")
@@ -75,5 +82,5 @@ aggregate error with `errors.Is(err, waitfor.ErrWait)`.
 Migrated from [go-waitfor/waitfor-fs v2.0.0](https://github.com/go-waitfor/waitfor-fs/tree/98d842ebd6a4a77aea6d1f5500683019e77483e1)
 at commit `98d842ebd6a4a77aea6d1f5500683019e77483e1`. Original work by
 Tim Voronov and [contributors](https://github.com/go-waitfor/waitfor-fs/commits/98d842ebd6a4a77aea6d1f5500683019e77483e1/).
-The implementation is unchanged. The module path, tests and documentation
-were adapted for contrib. This module uses the [Apache License 2.0](LICENSE).
+Contrib changed local URL handling and adapted the module path, tests and
+documentation. This module uses the [Apache License 2.0](LICENSE).
