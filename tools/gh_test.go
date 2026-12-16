@@ -121,10 +121,12 @@ func fakeGitHub(t *testing.T, base string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(exe, filepath.Join(base, "gh")); err != nil {
+	// HOME may contain a go/ directory that Make can mistake for the compiler.
+	bin := t.TempDir()
+	if err := os.Symlink(exe, filepath.Join(bin, "gh")); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", base+":"+os.Getenv("PATH"))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("FAKE_GH", path)
 	for _, key := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "LOSE_RESPONSE", "DRAFT_ID"} {
 		t.Setenv(key, "")
