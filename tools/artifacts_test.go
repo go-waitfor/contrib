@@ -199,6 +199,9 @@ func TestArtifactRelease(t *testing.T) {
 			}
 		}
 	}
+	t.Run("publish", func(t *testing.T) {
+		publishFixture(t, base, first, second, sha, names)
+	})
 	t.Run("corruption", func(t *testing.T) {
 		t.Chdir(second)
 		runCmd(t, "sha256sum", "-c", "checksums.txt")

@@ -31,13 +31,13 @@ func (t target) names(dir, version string) (archive, executable string) {
 }
 
 // Resolve the parent, never the destination itself. Even a dangling link is taken.
-func destination(out string) (string, error) {
+func outsideCheckout(out string) (string, error) {
 	if !filepath.IsAbs(out) {
-		return "", errors.New("OUT must be an absolute path to a new directory")
+		return "", errors.New("OUT must be an absolute directory path")
 	}
 	parent, name := filepath.Split(strings.TrimRight(out, string(filepath.Separator)))
 	if name == "" || name == "." || name == ".." {
-		return "", errors.New("OUT must name a new directory")
+		return "", errors.New("OUT must name a directory")
 	}
 	parent, err := filepath.EvalSymlinks(parent)
 	if err != nil {
@@ -51,14 +51,21 @@ func destination(out string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	rel, err := filepath.Rel(root, parent)
+	rel, err := filepath.Rel(root, filepath.Join(parent, name))
 	if err != nil {
 		return "", err
 	}
 	if filepath.IsLocal(rel) {
 		return "", errors.New("OUT must be outside the checkout")
 	}
-	out = filepath.Join(parent, name)
+	return filepath.Join(parent, name), nil
+}
+
+func destination(out string) (string, error) {
+	out, err := outsideCheckout(out)
+	if err != nil {
+		return "", err
+	}
 	if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
 		if err == nil {
 			return "", fmt.Errorf("OUT already exists: %s", out)
@@ -159,26 +166,71 @@ func (t target) build(dir, version, stage, name, exe string, docs []entry) error
 	return writeArchive(filepath.Join(stage, name), files)
 }
 
-// Hash only closed, compressed archives. Reject missing, extra or duplicate names.
+type asset struct {
+	name   string
+	size   int64
+	digest string
+}
+
+func describe(name string, data []byte) asset {
+	return asset{name, int64(len(data)), fmt.Sprintf("%x", sha256.Sum256(data))}
+}
+
+// Both building and verifying use exactly the same sorted names and bytes.
+func inspect(dir string, archives []string, withSums bool) ([]asset, string, error) {
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, "", err
+	}
+	names := slices.Clone(archives)
+	if withSums {
+		names = append(names, "checksums.txt")
+	}
+	slices.Sort(names)
+	if len(archives) == 0 {
+		return nil, "", errors.New("empty batch")
+	}
+	var supplied string
+	var sums strings.Builder
+	var assets []asset
+	for i, name := range names {
+		if i > 0 && name == names[i-1] {
+			return nil, "", fmt.Errorf("duplicate asset %s", name)
+		}
+		if i == len(files) || files[i].Name() > name {
+			return nil, "", fmt.Errorf("missing asset %s", name)
+		}
+		if files[i].Name() != name {
+			return nil, "", fmt.Errorf("unexpected asset %s", files[i].Name())
+		}
+		if !files[i].Type().IsRegular() {
+			return nil, "", fmt.Errorf("%s must be a regular file", name)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return nil, "", err
+		}
+		a := describe(name, data)
+		assets = append(assets, a)
+		if name == "checksums.txt" {
+			supplied = string(data)
+		} else {
+			fmt.Fprintf(&sums, "%s  %s\n", a.digest, name)
+		}
+	}
+	if len(files) > len(names) {
+		return nil, "", fmt.Errorf("unexpected asset %s", files[len(names)].Name())
+	}
+	if withSums && supplied != sums.String() {
+		return nil, "", errors.New("checksums.txt does not match the canonical archive checksums, restore the reviewed batch")
+	}
+	return assets, sums.String(), nil
+}
+
 func checksums(stage string, archives []string) error {
-	files, err := os.ReadDir(stage)
+	_, sums, err := inspect(stage, archives, false)
 	if err != nil {
 		return err
 	}
-	slices.Sort(archives)
-	if len(files) != len(archives) || len(archives) == 0 {
-		return fmt.Errorf("incomplete batch: got %d files, expected %d archives", len(files), len(archives))
-	}
-	var sums strings.Builder
-	for i, name := range archives {
-		if files[i].Name() != name || !files[i].Type().IsRegular() {
-			return fmt.Errorf("expected archive %s, found %s", name, files[i].Name())
-		}
-		data, err := os.ReadFile(filepath.Join(stage, name))
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(&sums, "%x  %s\n", sha256.Sum256(data), name)
-	}
-	return os.WriteFile(filepath.Join(stage, "checksums.txt"), []byte(sums.String()), 0644)
+	return os.WriteFile(filepath.Join(stage, "checksums.txt"), []byte(sums), 0644)
 }

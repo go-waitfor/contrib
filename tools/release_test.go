@@ -15,15 +15,20 @@ func commit(t *testing.T, msg string) string {
 	return runCmd(t, "git", "rev-parse", "HEAD")
 }
 
-func TestRelease(t *testing.T) {
-	base := fixture(t)
-	populate(t)
+func signingKey(t *testing.T, base string) {
+	t.Helper()
 	key := filepath.Join(base, "sign")
 	runCmd(t, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)
 	write(t, key+".allowed", "fixture@example.org "+read(t, key+".pub"))
 	runCmd(t, "git", "config", "gpg.format", "ssh")
 	runCmd(t, "git", "config", "user.signingkey", key)
 	runCmd(t, "git", "config", "gpg.ssh.allowedSignersFile", key+".allowed")
+}
+
+func TestRelease(t *testing.T) {
+	base := fixture(t)
+	populate(t)
+	signingKey(t, base)
 	remote := filepath.Join(base, "origin.git")
 	runCmd(t, "git", "init", "--bare", "-q", remote)
 
@@ -38,6 +43,12 @@ func TestRelease(t *testing.T) {
 	refs := rehearse(t, remote, "v1.0.1", second)
 	equal(t, runCmd(t, "git", "-C", remote, "tag", "-l"), runCmd(t, "git", "tag", "-l"))
 
+	atomicConflict(t, base, first, refs)
+	testConsumer(t, base, remote)
+}
+
+func atomicConflict(t *testing.T, base, first string, refs []string) {
+	t.Helper()
 	// Simulate another publisher winning a race after the preflight.
 	conflict := filepath.Join(base, "conflict.git")
 	runCmd(t, "git", "init", "--bare", "-q", conflict)
@@ -46,7 +57,6 @@ func TestRelease(t *testing.T) {
 	reject(t, "rejected", append([]string{"git", "push", "--atomic", conflict}, refs...)...)
 	equal(t, runCmd(t, "git", "ls-remote", "--tags", conflict), before)
 	t.Log("atomic push rejected, conflicting remote unchanged")
-	testConsumer(t, base, remote)
 }
 
 func rehearse(t *testing.T, remote, version, sha string) []string {
