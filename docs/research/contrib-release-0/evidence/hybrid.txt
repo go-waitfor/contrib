@@ -1,0 +1,21 @@
+unexpected asset alpha_darwin_amd64_v1
+version v1.23.4
+commit 93870312a4da8750dd9a9f1ef19c5f6eb56cfc66
+batch contrib-v1.23.4
+title Waitfor Contrib v1.23.4
+checksums.txt SHA256 9fa194e673b8f5b4fd41547e216f19cd4f3a2c5a5b8724271d1d034e6ebcd149
+ref refs/tags/alpha/v1.23.4
+ref refs/tags/bravo/v1.23.4
+ref refs/tags/fs/v1.23.4
+ref refs/tags/contrib-v1.23.4
+missing asset waitfor-fs_1.23.4_linux_amd64.tar.gz
+checksums.txt does not match the canonical archive checksums, restore the reviewed batch
+Wrong target with regenerated list passed the offline plan:
+checksums.txt SHA256 4093cd394b18f04c17e709cafc35f7da9f2577cd4ee353888dc2e5f47cc2bedf
+refs/tags/contrib-v1.23.4 signed checksum mismatch, inspect the tag and restore the reviewed batch (local checksums.txt SHA256 4093cd394b18f04c17e709cafc35f7da9f2577cd4ee353888dc2e5f47cc2bedf)
+uncertain upload of waitfor-fs_1.23.4_linux_amd64.tar.gz, inspect release 42 before resuming release-draft: gh api <fake-gh> -X POST --input - -H Content-Type: application/octet-stream -H Content-Length: 924147: exit status 1
+draft ID 42 <fake-gh> (19 verified assets)
+expected reviewed ID 43 for contrib-v1.23.4, found 42, inspect GitHub
+published ID 42 <fake-gh> (19 verified assets)
+published ID 42 <fake-gh> (19 verified assets)
+One create, 19 distinct byte-identical uploads, one publish across retries.

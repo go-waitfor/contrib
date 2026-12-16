@@ -1,0 +1,15 @@
+Ignored fs/NOTICE.out left both batches byte-identical.
+source-custom with ignored source: waitfor-fs ignored-input
+source with ignored source: waitfor-fs ignored-input
+Fresh checkout of 8c374830a7714a04a1c0b7d0eb175ddf3774fcf9 excluded both ignored files.
+WORK/broken-custom.log:cmd/waitfor-fs/bad_linux_arm64.go:2:9: undefined: undefinedOnArm64
+WORK/broken.log:    │ cmd/waitfor-fs/bad_linux_arm64.go:2:9: undefined: undefinedOnArm64
+OSS private staging after failure:
+./config.yaml
+./fs_darwin_amd64_v1/waitfor-fs
+./fs_darwin_arm64_v8.0/waitfor-fs
+./fs_linux_amd64_v1/waitfor-fs
+./fs_windows_amd64_v1/waitfor-fs.exe
+./fs_windows_arm64_v8.0/waitfor-fs.exe
+./metadata.json
+Both clean retries reproduced the original batches.
