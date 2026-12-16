@@ -132,11 +132,23 @@ func TestArtifactRelease(t *testing.T) {
 	runCmd(t, "git", "add", "-f", "bravo/NOTICES.out")
 	const version = "v1.23.4"
 	metadata(t, version, "fs", "bravo", "alpha")
+	// Observe the real target in every checkout, including private rebuilds.
+	write(t, "Makefile", read(t, "Makefile")+`
+ifneq ($(filter release-artifacts,$(MAKECMDGOALS)),)
+$(file >>`+filepath.Join(base, "builds")+`,$(CURDIR))
+endif
+`)
 	sha := commit(t, "unpublished release")
 	refs := runCmd(t, "git", "show-ref")
 	preview := runCmd(t, "make", "-s", "release-check")
 	equal(t, runCmd(t, "git", "tag"), "")
-	first, second := filepath.Join(base, "first batch"), filepath.Join(base, "second")
+	t.Run("ignored sources", func(t *testing.T) {
+		ignoredSources(t, base, sha)
+	})
+	first, second := filepath.Join(base, "with spaces", "first batch"), filepath.Join(base, "second")
+	if err := os.Mkdir(filepath.Dir(first), 0700); err != nil {
+		t.Fatal(err)
+	}
 	build := func(t *testing.T, out string) {
 		t.Helper()
 		result := runCmd(t, "make", "release-artifacts", "OUT="+out)
@@ -214,6 +226,65 @@ func TestArtifactRelease(t *testing.T) {
 		}
 		smoke(t, base, first, version)
 	})
+}
+
+func ignoredSources(t *testing.T, base, sha string) {
+	// Leave the main fixture pristine for the same-commit build and native smoke test.
+	repo := filepath.Join(base, "ignored inputs")
+	runCmd(t, "git", "clone", "-q", "--no-local", ".", repo)
+	t.Chdir(repo)
+	equal(t, runCmd(t, "git", "rev-parse", "HEAD"), sha)
+	preview := runCmd(t, "make", "-s", "release-check")
+	for path, source := range map[string]string{
+		"fs/cmd/waitfor-fs/local.go": "package main\nfunc init() { releaseVersion = \"ignored-input\" }\n",
+		"fs/local.go":                "package fs\nvar _ = undefinedIgnoredSource\n",
+		"tools/local.go":             "package main\nfunc init() { panic(\"ran ignored tooling\") }\n",
+	} {
+		t.Run(path, func(t *testing.T) {
+			write(t, ".git/info/exclude", "/"+path+"\n")
+			write(t, path, source)
+			defer func() {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}()
+			targets := []string{"release-artifacts"}
+			want := "unexpected Go source " + path + ", use a fresh checkout"
+			if path == "tools/local.go" {
+				targets = append(targets, "release-plan")
+				want = "Unexpected Go source, use a fresh checkout:\n" + path
+			} else {
+				equal(t, runCmd(t, "make", "-s", "release-check"), preview)
+			}
+			for _, mode := range []string{"default", "GIT_GLOB_PATHSPECS", "GIT_LITERAL_PATHSPECS", "GIT_NOGLOB_PATHSPECS"} {
+				for _, target := range targets {
+					t.Run(mode+"/"+target, func(t *testing.T) {
+						equal(t, runCmd(t, "git", "status", "--porcelain"), "")
+						rejectIgnoredSource(t, target, mode, want)
+						equal(t, read(t, path), source)
+					})
+				}
+			}
+		})
+	}
+}
+
+func rejectIgnoredSource(t *testing.T, target, mode, want string) {
+	t.Helper()
+	parent := t.TempDir()
+	cmd := exec.Command("make", "-s", target, "OUT="+filepath.Join(parent, "dist"))
+	if mode != "default" {
+		cmd.Env = append(cmd.Environ(), mode+"=1")
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.Output()
+	if err == nil || len(stdout) != 0 || !strings.Contains(stderr.String(), want) {
+		t.Errorf("expected %q and empty stdout, got %v\nstdout %q\nstderr %s", want, err, stdout, &stderr)
+	}
+	if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
+		t.Errorf("partial output or staging files: %v, %v", entries, err)
+	}
 }
 
 func smoke(t *testing.T, base, dist, version string) {

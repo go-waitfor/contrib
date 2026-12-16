@@ -57,6 +57,9 @@ func (r release) publishBatch(action string) error {
 		return err
 	}
 	if action == "release-plan" {
+		if err := b.verifyBuild(); err != nil {
+			return fmt.Errorf("cannot verify release plan: %w", err)
+		}
 		fmt.Printf("version %s\ncommit %s\nbatch %s\ntitle %s\n%s\n", b.version, b.sha, b.tag, b.title, b.message())
 		for _, ref := range b.refs {
 			fmt.Println("ref", ref)

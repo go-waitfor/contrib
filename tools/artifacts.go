@@ -75,9 +75,30 @@ func destination(out string) (string, error) {
 	return out, nil
 }
 
+// Without --exclude-standard, --others includes ignored files. Git's default
+// pathspec matches across slashes, including packages imported by the command.
+func (r release) checkSources() error {
+	args := []string{"ls-files", "--others", "-z", "--"}
+	for _, dir := range r.dirs {
+		args = append(args, dir+"/*.go")
+	}
+	out, err := exec.Command("git", args...).Output()
+	if err != nil {
+		return fmt.Errorf("checking release sources: %w", err)
+	}
+	if len(out) != 0 {
+		path, _, _ := strings.Cut(string(out), "\x00")
+		return fmt.Errorf("unexpected Go source %s, use a fresh checkout", path)
+	}
+	return nil
+}
+
 func (r release) artifacts(out string) (err error) {
 	out, err = destination(out)
 	if err != nil {
+		return err
+	}
+	if err := r.checkSources(); err != nil {
 		return err
 	}
 	for _, dir := range r.dirs {
@@ -118,6 +139,9 @@ func (r release) artifacts(out string) (err error) {
 	}
 	if sha != r.sha {
 		return errors.New("HEAD changed during the build")
+	}
+	if err := r.checkSources(); err != nil {
+		return err
 	}
 	if _, err := destination(out); err != nil {
 		return err
