@@ -1,0 +1,24 @@
+ README.md                                          |  1 +
+ {alpha => bravo}/LICENSE                           |  0
+ bravo/NOTICES.out                                  |  1 +
+ {alpha => bravo}/README.md                         | 28 +++++++++++-----------
+ .../cmd/waitfor-bravo}/main.go                     | 24 +++++++++----------
+ .../cmd/waitfor-bravo}/main_test.go                | 20 ++++++++--------
+ {alpha => bravo}/fs.go                             |  2 +-
+ {fs => bravo}/fs_test.go                           | 24 +++++++++----------
+ {alpha => bravo}/go.mod                            |  2 +-
+ {alpha => bravo}/go.sum                            |  0
+ versions.yaml                                      |  1 +
+ 11 files changed, 53 insertions(+), 50 deletions(-)
+diff --git a/README.md b/README.md
+index 3c2d243..35266ae 100644
+--- a/README.md
++++ b/README.md
+@@ -8,0 +9 @@ Independently installable resource checks for
++| bravo | `file` | `github.com/go-waitfor/contrib/bravo` | [Usage](bravo/README.md) | [Apache 2.0](bravo/LICENSE) |
+diff --git a/versions.yaml b/versions.yaml
+index d9364cb..026f46c 100644
+--- a/versions.yaml
++++ b/versions.yaml
+@@ -5,0 +6 @@ module-sets:
++      - github.com/go-waitfor/contrib/bravo
