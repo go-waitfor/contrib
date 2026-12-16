@@ -4,6 +4,11 @@ export MODULE FULL OUT APPROVED NOTES DRAFT_ID
 
 repo = go -C tools run -mod=readonly .
 
+# Both source checks rely on Git's default wildcards matching across directories.
+ifneq ($(filter release-%,$(MAKECMDGOALS)),)
+unexport GIT_LITERAL_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_GLOB_PATHSPECS
+endif
+
 ifneq ($(filter release-publish,$(MAKECMDGOALS)),)
 ifneq ($(MAKECMDGOALS),release-publish)
 $(error invoke release-publish separately after reviewing the draft ID)

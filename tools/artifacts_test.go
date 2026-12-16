@@ -248,23 +248,42 @@ func ignoredSources(t *testing.T, base, sha string) {
 					t.Fatal(err)
 				}
 			}()
-			equal(t, runCmd(t, "git", "status", "--porcelain"), "")
+			targets := []string{"release-artifacts"}
+			want := "unexpected Go source " + path + ", use a fresh checkout"
 			if path == "tools/local.go" {
-				reject(t, path, "make", "release-plan")
+				targets = append(targets, "release-plan")
+				want = "Unexpected Go source, use a fresh checkout:\n" + path
 			} else {
 				equal(t, runCmd(t, "make", "-s", "release-check"), preview)
 			}
-			parent := t.TempDir()
-			cmd := exec.Command("make", "release-artifacts", "OUT="+filepath.Join(parent, "dist"))
-			out, err := cmd.CombinedOutput()
-			if err == nil || !strings.Contains(string(out), path) || !strings.Contains(string(out), "fresh checkout") {
-				t.Fatalf("expected early rejection of %s, got %v\n%s", path, err, out)
-			}
-			equal(t, read(t, path), source)
-			if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
-				t.Fatalf("partial output or staging files: %v, %v", entries, err)
+			for _, mode := range []string{"default", "GIT_GLOB_PATHSPECS", "GIT_LITERAL_PATHSPECS", "GIT_NOGLOB_PATHSPECS"} {
+				for _, target := range targets {
+					t.Run(mode+"/"+target, func(t *testing.T) {
+						equal(t, runCmd(t, "git", "status", "--porcelain"), "")
+						rejectIgnoredSource(t, target, mode, want)
+						equal(t, read(t, path), source)
+					})
+				}
 			}
 		})
+	}
+}
+
+func rejectIgnoredSource(t *testing.T, target, mode, want string) {
+	t.Helper()
+	parent := t.TempDir()
+	cmd := exec.Command("make", "-s", target, "OUT="+filepath.Join(parent, "dist"))
+	if mode != "default" {
+		cmd.Env = append(cmd.Environ(), mode+"=1")
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.Output()
+	if err == nil || len(stdout) != 0 || !strings.Contains(stderr.String(), want) {
+		t.Errorf("expected %q and empty stdout, got %v\nstdout %q\nstderr %s", want, err, stdout, &stderr)
+	}
+	if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
+		t.Errorf("partial output or staging files: %v, %v", entries, err)
 	}
 }
 
