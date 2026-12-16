@@ -31,13 +31,13 @@ func (t target) names(dir, version string) (archive, executable string) {
 }
 
 // Resolve the parent, never the destination itself. Even a dangling link is taken.
-func outsideCheckout(out string) (string, error) {
+func outsideCheckout(key, out string) (string, error) {
 	if !filepath.IsAbs(out) {
-		return "", errors.New("OUT must be an absolute directory path")
+		return "", fmt.Errorf("%s must be an absolute directory path", key)
 	}
 	parent, name := filepath.Split(strings.TrimRight(out, string(filepath.Separator)))
 	if name == "" || name == "." || name == ".." {
-		return "", errors.New("OUT must name a directory")
+		return "", fmt.Errorf("%s must name a directory", key)
 	}
 	parent, err := filepath.EvalSymlinks(parent)
 	if err != nil {
@@ -56,19 +56,19 @@ func outsideCheckout(out string) (string, error) {
 		return "", err
 	}
 	if filepath.IsLocal(rel) {
-		return "", errors.New("OUT must be outside the checkout")
+		return "", fmt.Errorf("%s must be outside the checkout", key)
 	}
 	return filepath.Join(parent, name), nil
 }
 
-func destination(out string) (string, error) {
-	out, err := outsideCheckout(out)
+func destination(key, out string) (string, error) {
+	out, err := outsideCheckout(key, out)
 	if err != nil {
 		return "", err
 	}
 	if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
 		if err == nil {
-			return "", fmt.Errorf("OUT already exists: %s", out)
+			return "", fmt.Errorf("%s already exists: %s", key, out)
 		}
 		return "", err
 	}
@@ -77,9 +77,9 @@ func destination(out string) (string, error) {
 
 // Without --exclude-standard, --others includes ignored files. Git's default
 // pathspec matches across slashes, including packages imported by the command.
-func (r release) checkSources() error {
+func (r release) checkSources(extra ...string) error {
 	args := []string{"ls-files", "--others", "-z", "--"}
-	for _, dir := range r.dirs {
+	for _, dir := range slices.Concat(r.dirs, extra) {
 		args = append(args, dir+"/*.go")
 	}
 	out, err := exec.Command("git", args...).Output()
@@ -94,7 +94,7 @@ func (r release) checkSources() error {
 }
 
 func (r release) artifacts(out string) (err error) {
-	out, err = destination(out)
+	out, err = destination("OUT", out)
 	if err != nil {
 		return err
 	}
@@ -143,7 +143,7 @@ func (r release) artifacts(out string) (err error) {
 	if err := r.checkSources(); err != nil {
 		return err
 	}
-	if _, err := destination(out); err != nil {
+	if _, err := destination("OUT", out); err != nil {
 		return err
 	}
 	// A sibling directory rename publishes the whole set in one operation.

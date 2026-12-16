@@ -19,7 +19,7 @@ func rebuildCommand(dir, name string, args ...string) *exec.Cmd {
 	env := slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return strings.HasPrefix(key, "GIT_") || strings.HasPrefix(key, "MAKE") ||
-			key == "MFLAGS" || key == "GNUMAKEFLAGS" || key == "OUT" || key == "APPROVED"
+			key == "MFLAGS" || key == "GNUMAKEFLAGS" || key == "OUT" || key == "IMAGES" || key == "APPROVED"
 	})
 	cmd.Env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_ALLOW_PROTOCOL=file", "GIT_NO_REPLACE_OBJECTS=1")
@@ -68,7 +68,11 @@ func (b batch) verifyBuild() (err error) {
 		return err
 	}
 
-	// Revalidate the original inputs after the potentially long rebuild.
+	return b.revalidate()
+}
+
+// Recheck the entire retained batch and caller after a build or image assembly.
+func (b batch) revalidate() error {
 	current, err := b.plan()
 	if err != nil {
 		return err

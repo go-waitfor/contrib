@@ -31,11 +31,11 @@ func TestDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"", "relative", repo, repo + "/dist", link, link + "/dist", dangling} {
-		if _, err := destination(path); err == nil {
+		if _, err := destination("OUT", path); err == nil {
 			t.Fatalf("accepted OUT=%q", path)
 		}
 	}
-	if _, err := destination(filepath.Join(base, "repo-dist")); err != nil {
+	if _, err := destination("OUT", filepath.Join(base, "repo-dist")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -122,6 +122,20 @@ func TestArtifactRelease(t *testing.T) {
 	if err := os.CopyFS("fs", os.DirFS(src)); err != nil {
 		t.Fatal(err)
 	}
+	// Observe the real target in every checkout, including private rebuilds.
+	write(t, "Makefile", read(t, "Makefile")+`
+ifneq ($(filter release-artifacts,$(MAKECMDGOALS)),)
+$(file >>`+filepath.Join(base, "builds")+`,$(CURDIR))
+endif
+`)
+	t.Run("filesystem images", func(t *testing.T) {
+		metadata(t, "v1.0.0", "fs")
+		sha := commit(t, "single member")
+		out := filepath.Join(base, "single")
+		runCmd(t, "make", "release-artifacts", "OUT="+out)
+		fakeGitHub(t, base)
+		checkImages(t, base, out, sha, "v1.0.0", map[string][]string{"fs": {"LICENSE"}})
+	})
 	for _, dir := range []string{"alpha", "bravo"} {
 		addModule(t, dir, "")
 		write(t, dir+"/LICENSE", dir+" license\n")
@@ -132,12 +146,6 @@ func TestArtifactRelease(t *testing.T) {
 	runCmd(t, "git", "add", "-f", "bravo/NOTICES.out")
 	const version = "v1.23.4"
 	metadata(t, version, "fs", "bravo", "alpha")
-	// Observe the real target in every checkout, including private rebuilds.
-	write(t, "Makefile", read(t, "Makefile")+`
-ifneq ($(filter release-artifacts,$(MAKECMDGOALS)),)
-$(file >>`+filepath.Join(base, "builds")+`,$(CURDIR))
-endif
-`)
 	sha := commit(t, "unpublished release")
 	refs := runCmd(t, "git", "show-ref")
 	preview := runCmd(t, "make", "-s", "release-check")
@@ -173,11 +181,12 @@ endif
 	equal(t, runCmd(t, "git", "status", "--porcelain"), "")
 
 	var names []string
-	for dir, docs := range map[string][]string{
+	attributionFiles := map[string][]string{
 		"alpha": {"LICENSE", "NOTICE", "NOTICE.txt"},
 		"bravo": {"LICENSE", "NOTICES.out"},
 		"fs":    {"LICENSE"},
-	} {
+	}
+	for dir, docs := range attributionFiles {
 		for _, system := range []string{"linux", "darwin", "windows"} {
 			ext := ".tar.gz"
 			if system == "windows" {
@@ -211,6 +220,19 @@ endif
 			}
 		}
 	}
+	t.Run("images", func(t *testing.T) {
+		fakeGitHub(t, base)
+		imageFailures(t, base, first, sha)
+		t.Setenv("GOFLAGS", "-tags=developer")
+		t.Setenv("GOOS", "windows")
+		t.Setenv("GOARCH", "arm64")
+		t.Setenv("GOAMD64", "v3")
+		t.Setenv("GOARM64", "v8.2")
+		checkImages(t, base, first, sha, version, attributionFiles)
+	})
+	equal(t, runCmd(t, "make", "-s", "release-check"), preview)
+	equal(t, runCmd(t, "git", "show-ref"), refs)
+	runCmd(t, "diff", "-r", first, second)
 	t.Run("publish", func(t *testing.T) {
 		publishFixture(t, base, first, second, sha, names)
 	})
@@ -251,7 +273,7 @@ func ignoredSources(t *testing.T, base, sha string) {
 			targets := []string{"release-artifacts"}
 			want := "unexpected Go source " + path + ", use a fresh checkout"
 			if path == "tools/local.go" {
-				targets = append(targets, "release-plan")
+				targets = append(targets, "release-plan", "release-images")
 				want = "Unexpected Go source, use a fresh checkout:\n" + path
 			} else {
 				equal(t, runCmd(t, "make", "-s", "release-check"), preview)

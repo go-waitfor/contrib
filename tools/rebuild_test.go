@@ -9,9 +9,14 @@ import (
 	"testing"
 )
 
+func runPlan(t *testing.T, base, out, sha, failure string) string {
+	t.Helper()
+	return runVerified(t, base, out, sha, failure, "release-plan")
+}
+
 // Every case here has a complete, internally consistent batch. Even the
 // failures must reach the real release-artifacts target in another checkout.
-func runPlan(t *testing.T, base, out, sha, failure string) string {
+func runVerified(t *testing.T, base, out, sha, failure string, args ...string) string {
 	t.Helper()
 	check := exec.Command("sha256sum", "-c", "checksums.txt")
 	check.Dir = out
@@ -25,7 +30,7 @@ func runPlan(t *testing.T, base, out, sha, failure string) string {
 	repo := filepath.Join(base, "repo")
 	include := filepath.Join(base, "caller.mk")
 	write(t, include, "ifeq ($(MAKECMDGOALS),release-artifacts)\n$(error inherited caller makefile)\nendif\n")
-	cmd := exec.Command("make", "-s", "release-plan", "APPROVED="+sha, "OUT="+out)
+	cmd := exec.Command("make", append([]string{"-s", "APPROVED=" + sha, "OUT=" + out}, args...)...)
 	cmd.Env = append(os.Environ(), "GIT_DIR="+filepath.Join(repo, ".git"), "GIT_WORK_TREE="+repo, "MAKEFILES="+include)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -33,7 +38,7 @@ func runPlan(t *testing.T, base, out, sha, failure string) string {
 	stdout, err := cmd.Output()
 	if failure == "" {
 		if err != nil {
-			t.Fatalf("release-plan: %v\n%s", err, &stderr)
+			t.Fatalf("%s: %v\n%s", args[0], err, &stderr)
 		}
 	} else if err == nil || len(stdout) != 0 || !strings.Contains(stderr.String(), failure) {
 		t.Fatalf("expected %q and empty stdout, got %v\nstdout %q\nstderr %s", failure, err, stdout, &stderr)
@@ -46,7 +51,7 @@ func runPlan(t *testing.T, base, out, sha, failure string) string {
 		t.Fatalf("private build or partial destination left behind: %s", dir)
 	}
 	if read(t, ".git/index") != index {
-		t.Fatal("release-plan changed the caller's index")
+		t.Fatalf("%s changed the caller's index", args[0])
 	}
 	equal(t, runCmd(t, "git", "rev-parse", "HEAD"), sha)
 	equal(t, read(t, os.Getenv("FAKE_GH")), "{}")
@@ -69,6 +74,9 @@ func planFailures(t *testing.T, base, out, sha string, names []string) {
 		t.Fatal(err)
 	}
 	runPlan(t, base, wrong, sha, archive+" differs")
+	parent := t.TempDir()
+	runVerified(t, base, wrong, sha, archive+" differs", "release-images", "IMAGES="+filepath.Join(parent, "images"))
+	assertEmpty(t, parent)
 
 	// Commit different, valid code, build it, then restore the approved checkout.
 	defer runCmd(t, "git", "switch", "--detach", sha)

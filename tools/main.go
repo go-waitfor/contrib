@@ -44,7 +44,7 @@ func run(action string) error {
 	switch action {
 	case "workspace":
 		return workspace(dirs)
-	case "check", "release-check", "release-artifacts", "release-plan", "release-draft", "release-publish":
+	case "check", "release-check", "release-artifacts", "release-plan", "release-images", "release-draft", "release-publish":
 		if action != "check" && action != "release-check" && os.Getenv("MODULE") != "" {
 			return fmt.Errorf("%s requires the entire set, unset MODULE", action)
 		}
