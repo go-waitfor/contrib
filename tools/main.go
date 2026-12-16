@@ -44,9 +44,9 @@ func run(action string) error {
 	switch action {
 	case "workspace":
 		return workspace(dirs)
-	case "check", "release-check", "release-artifacts":
-		if action == "release-artifacts" && os.Getenv("MODULE") != "" {
-			return errors.New("release-artifacts builds the entire set, unset MODULE")
+	case "check", "release-check", "release-artifacts", "release-plan", "release-draft", "release-publish":
+		if action != "check" && action != "release-check" && os.Getenv("MODULE") != "" {
+			return fmt.Errorf("%s requires the entire set, unset MODULE", action)
 		}
 		version, err := validate(dirs)
 		if err != nil {
@@ -57,11 +57,15 @@ func run(action string) error {
 			if err != nil {
 				return err
 			}
-			if action == "release-artifacts" {
+			switch action {
+			case "release-check":
+				r.preview()
+				return nil
+			case "release-artifacts":
 				return r.artifacts(os.Getenv("OUT"))
+			default:
+				return r.publishBatch(action)
 			}
-			r.preview()
-			return nil
 		}
 		if name := os.Getenv("MODULE"); name != "" {
 			if !slices.Contains(dirs, name) {

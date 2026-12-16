@@ -1,12 +1,18 @@
 export GOTOOLCHAIN := local
 export GOWORK := off
-export MODULE FULL OUT
+export MODULE FULL OUT APPROVED NOTES DRAFT_ID
 
 repo = go -C tools run -mod=readonly .
 
-.PHONY: modules workspace check test-foundation release-check release-artifacts install-tools
+ifneq ($(filter release-publish,$(MAKECMDGOALS)),)
+ifneq ($(MAKECMDGOALS),release-publish)
+$(error invoke release-publish separately after reviewing the draft ID)
+endif
+endif
 
-modules workspace release-check:
+.PHONY: modules workspace check test-foundation release-check release-artifacts release-plan release-draft release-publish install-tools
+
+modules workspace release-check release-plan release-draft release-publish:
 	@$(repo) $@
 
 release-artifacts:

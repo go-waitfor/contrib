@@ -34,33 +34,35 @@ multiple sets with the same nonzero major version.
    Write one set of notes covering the complete batch, including unchanged
    members. The following steps are manual maintainer operations.
 
-## Sign and publish
+## Prepare the approved batch
 
-Use a clean release clone with all tags, a trusted signing key configured
-for Git and signature verification set up. In Bash, set `APPROVED` to the
-exact reviewed merge SHA. Confirm `origin` is the intended repository.
+One additional signed annotated tag, `contrib-<version>`, gives the GitHub
+Release a stable URL. For v1.0.0, sign both `fs/v1.0.0` and `contrib-v1.0.0`.
+Only module tags belong to Multimod. The GitHub title is
+`Waitfor Contrib v1.0.0`. The batch tag signs the SHA-256 of the complete
+`checksums.txt`, including its final newline. That file binds all compressed
+archives to the approved commit.
+
+Use Bash on Linux amd64 with the [documented tools](CONTRIBUTING.md#commands),
+a trusted Git signing key and signature verification configured. Use one
+maintainer at a time. Set `APPROVED` to the full reviewed merge SHA and
+`NOTES` to the absolute path of one nonempty Markdown file outside the
+checkout and output directory. Keep the same shell, checkout, keys, notes,
+plan and exact output until publication is verified. Do not set `MODULE`.
 
 ```bash
 set -euo pipefail
+export GOWORK=off GOTOOLCHAIN=local
+: "${APPROVED:?set the approved full SHA}" "${NOTES:?set the notes path}"
+work=$(mktemp -d)
+git clone https://github.com/go-waitfor/contrib.git "$work/repo"
+cd "$work/repo"
 git fetch origin main --tags
 git merge-base --is-ancestor "$APPROVED" origin/main
 git switch --detach "$APPROVED"
 test "$(git rev-parse HEAD)" = "$APPROVED"
 make check FULL=1
-preview=$(make -s release-check)
-printf '%s\n' "$preview"
-test "$(awk '$1=="commit" {print $2}' <<<"$preview")" = "$APPROVED"
-mapfile -t tags < <(awk '$1=="tag" {print $2}' <<<"$preview")
-test "${#tags[@]}" -gt 0
-refs=("${tags[@]/#/refs\/tags\/}")
-local_tags=$(git tag --list "${tags[@]}")
-remote_tags=$(git ls-remote --tags origin "${refs[@]}")
-printf '%s\n' "$local_tags" "$remote_tags"
-test -z "$local_tags" && test -z "$remote_tags" || exit 1
 ```
-
-Stop if any proposed tag exists locally or remotely. Compare the preview
-with the approved set.
 
 ### Prepare CLI archives
 
@@ -74,7 +76,6 @@ count printed by the build.
 ```bash
 set -euo pipefail
 export GOWORK=off GOTOOLCHAIN=local
-work=$(mktemp -d)
 make -s release-check > "$work/preview"
 cat "$work/preview"
 git show-ref > "$work/refs"
@@ -117,22 +118,49 @@ are refused. After an interruption, inspect any leftover staging directory
 before removing it. If verification fails, stop before signing and rebuild
 the entire set from a clean, reviewed commit.
 
-### Sign the reviewed commit
+### Review the local plan
 
-Sign locally and verify every signature and target.
+This stage reads the retained files and requires no GitHub login. Check the
+version, SHA, proposed refs and exact upload list against the approved set.
+There must be six archives per member and one `checksums.txt`. Do not put
+notes or other files in the batch.
+
+```bash
+OUT="$work/dist"
+make release-plan APPROVED="$APPROVED" OUT="$OUT" | tee "$work/plan"
+test "$(awk '$1=="commit" {print $2}' "$work/plan")" = "$APPROVED"
+batch=$(awk '$1=="batch" {print $2}' "$work/plan")
+test "$batch" = "contrib-$version"
+message=$(grep '^checksums.txt SHA256 ' "$work/plan")
+test "$message" = "checksums.txt SHA256 $(sha256sum "$OUT/checksums.txt" | cut -d' ' -f1)"
+mapfile -t refs < <(awk '$1=="ref" {print $2}' "$work/plan")
+test "${#refs[@]}" -gt 1
+local_tags=$(git tag --list "${refs[@]#refs/tags/}")
+remote_tags=$(git ls-remote --tags origin "${refs[@]}")
+printf '%s\n' "$local_tags" "$remote_tags"
+test -z "$local_tags"
+test -z "$remote_tags"
+```
+
+Stop if any proposed tag exists locally or remotely. For a previous
+attempt, use [recovery](#recovery).
+
+## Sign and push all tags together
+
+Sign the module tags and then the separate batch tag. Use exactly the one
+message line printed by the plan, with no other text. Verify every signature,
+object and target. Repeat the plan and remote availability checks immediately
+before one atomic push of only the listed refs.
 
 ```bash
 multimod tag --module-set-name stable-v1 --commit-hash "$APPROVED" --print-tags
+git tag -s "$batch" "$APPROVED" -m "$message"
 for ref in "${refs[@]}"; do
   git verify-tag "$ref"
   test "$(git rev-parse "$ref^{}")" = "$APPROVED"
 done
-```
-
-Recheck the remote immediately before publishing. Use one atomic push of
-the explicit refs. A server without atomic push support must fail closed.
-
-```bash
+test "$(git tag -l --format='%(contents:subject)' "$batch")" = "$message"
+make -s release-plan APPROVED="$APPROVED" OUT="$OUT" | cmp "$work/plan" -
 remote_tags=$(git ls-remote --tags origin "${refs[@]}")
 test -z "$remote_tags"
 git push --atomic --no-follow-tags origin "${refs[@]}"
@@ -143,15 +171,66 @@ for ref in "${refs[@]}"; do
 done
 ```
 
-Verify a tagged [consumer](CONTRIBUTING.md#verify-a-consumer), then publish
-the shared release notes once. GitHub suppresses tag push events for batches
-larger than three. Publication must never depend on a workflow per tag.
+Stop on any error, including lack of atomic push support. Verify a tagged
+[consumer](CONTRIBUTING.md#verify-a-consumer) for each module at the planned
+version before creating the draft. Use a subshell for the consumer variables
+so `MODULE` stays unset here. Check the graph and command behavior.
+
+## Create and review one draft
+
+Use an authenticated GitHub CLI (`gh` with `release create --verify-tag`
+and `api --paginate`) with write access to `go-waitfor/contrib` on github.com.
+Keep `origin` pointed directly at that repository. No publishing step creates
+or pushes Git tags. No workflow depends on tag push events.
+
+```bash
+make release-draft APPROVED="$APPROVED" OUT="$OUT" NOTES="$NOTES"
+```
+
+Record the returned numeric ID and URL. Open the draft and compare its tag,
+title, notes, commit, full command list and verification instructions with the
+approved plan. Review the uploaded filenames and count. GitHub's automatic
+source downloads are separate. Check the draft downloads against the retained
+checksums. Stop if any detail differs.
+
+## Publish the reviewed draft
+
+Set `DRAFT_ID` manually to the reviewed numeric ID. Invoke this separately,
+with the same files. The publisher rechecks signatures, remote tag objects,
+peeled commits, metadata and every asset before changing the draft state.
+
+```bash
+: "${DRAFT_ID:?set the reviewed draft ID}"
+make release-publish APPROVED="$APPROVED" OUT="$OUT" NOTES="$NOTES" DRAFT_ID="$DRAFT_ID"
+```
+
+Record the published URL and verified count. Check the
+[single-archive download](README.md#install-one-command-without-go) with the
+published tag and version.
 
 ## Recovery
 
-After a failure or uncertain push, inspect remote refs and peeled targets
-again. If none landed, correct the problem and retry from a fresh clone.
-If the complete signed batch matches, continue with verification and notes.
-For a partial or conflicting batch, stop and record the discrepancy. Never
-move, delete or force-push published tags. Review a new patch version and
-publish a complete corrected batch, documenting the superseded version.
+The Git push is atomic. GitHub draft creation, individual uploads and
+publication are separate operations. A failed response can follow a
+successful write. Keep the original files and inspect remote state first.
+
+- **Uncertain push.** Repeat the remote object and peeled-target comparisons
+  above. If none landed, recheck availability and retry the same signed refs
+  atomically. If all match, continue with consumer verification. Stop on a
+  partial or conflicting set. Never move, force or delete published tags.
+- **Missing or changed local output.** Restore the retained batch. A rebuild
+  can only be used if the complete canonical checksum file matches the signed
+  digest and every archive verifies. The publisher never rebuilds.
+- **Interrupted draft or upload.** Inspect the draft-aware release list and
+  the selected ID's assets, including all pages. If creation is uncertain and
+  no draft is visible, resolve visibility and permissions before trying again.
+  Rerun `release-draft` with identical inputs for a single matching draft.
+  Matching uploads remain untouched. Only missing files are uploaded.
+- **Uncertain publication.** Inspect the same ID and rerun `release-publish`
+  with the reviewed ID. An identical published batch is a read-only success.
+  Missing digests require downloading and hashing the remote bytes.
+- **Conflict.** Stop for maintainer review on ambiguous records, unexpected
+  IDs, notes, incomplete uploads, sizes, digests or other mismatches.
+  Never create a second release, delete or replace assets, or overwrite notes
+  to recover. For a superseded published batch, review a new patch version
+  and document the correction.
