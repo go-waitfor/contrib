@@ -22,16 +22,33 @@ func publishFixture(t *testing.T, base, out, other, sha string, names []string) 
 	refs := []string{"refs/tags/alpha/v1.23.4", "refs/tags/bravo/v1.23.4", "refs/tags/fs/v1.23.4", "refs/tags/contrib-v1.23.4"}
 	msg := fmt.Sprintf("checksums.txt SHA256 %x", sha256.Sum256([]byte(read(t, filepath.Join(out, "checksums.txt")))))
 	before := runCmd(t, "git", "show-ref")
-	plan := runCmd(t, "make", "-s", "release-plan")
-	want := "version v1.23.4\ncommit " + sha + "\nbatch contrib-v1.23.4\ntitle Waitfor Contrib v1.23.4\n" + msg + "\nref " + strings.Join(refs, "\nref ") + "\nasset " + strings.Join(names, "\nasset ")
-	if !strings.HasSuffix(plan, want) {
-		t.Fatalf("unexpected plan:\n%s", plan)
+	// Locally ignored inputs must neither feed the rebuild nor be cleaned up by it.
+	runCmd(t, "make", "workspace")
+	work := read(t, "go.work")
+	const local = "fs/cmd/waitfor-fs/local.go"
+	const source = "package main\nfunc init() { releaseVersion = \"ignored-input\" }\n"
+	write(t, ".git/info/exclude", "/"+local+"\n")
+	write(t, local, source)
+	plan := runPlan(t, base, out, sha, "")
+	equal(t, read(t, "go.work"), work)
+	equal(t, read(t, local), source)
+	if err := os.Remove(local); err != nil {
+		t.Fatal(err)
 	}
+	write(t, ".git/info/exclude", "")
+	want := "version v1.23.4\ncommit " + sha + "\nbatch contrib-v1.23.4\ntitle Waitfor Contrib v1.23.4\n" + msg + "\nref " + strings.Join(refs, "\nref ") + "\nasset " + strings.Join(names, "\nasset ")
+	equal(t, plan, want+"\n")
+	t.Run("pre-signing failures", func(t *testing.T) {
+		planFailures(t, base, out, sha, names)
+	})
 	equal(t, runCmd(t, "git", "show-ref"), before)
 	equal(t, runCmd(t, "git", "status", "--porcelain"), "")
 	runCmd(t, "diff", "-r", out, other)
+	builds := filepath.Join(base, "builds")
+	previous := read(t, builds)
 	reject(t, "APPROVED", "make", "release-plan", "APPROVED="+sha[:10])
 	reject(t, "MODULE", "make", "release-plan", "MODULE=alpha")
+	equal(t, read(t, builds), previous)
 	reject(t, "DRAFT_ID", "make", "release-publish")
 	reject(t, "separately", "make", "release-draft", "release-publish", "DRAFT_ID=42")
 	reject(t, "NOTES", "make", "release-draft", "NOTES="+filepath.Join(out, names[0]))
@@ -56,6 +73,9 @@ func publishFixture(t *testing.T, base, out, other, sha string, names []string) 
 	reject(t, "remote refs/tags", "make", "release-draft")
 	runCmd(t, "git", "config", "--unset", "url.file://"+filepath.Join(base, "conflict.git")+".insteadOf")
 	runCmd(t, "git", "config", "url.file://"+remote+".insteadOf", "https://github.com/go-waitfor/contrib")
+	equal(t, read(t, builds), previous)
+	equal(t, runPlan(t, base, out, sha, ""), plan)
+	previous = read(t, builds)
 	runCmd(t, append([]string{"git", "push", "--atomic", "--no-follow-tags", "origin"}, refs...)...)
 	signed := runCmd(t, "git", "rev-parse", tag)
 	runCmd(t, "git", "tag", "-f", "-a", tag, sha, "-m", msg)
@@ -110,6 +130,7 @@ func publishFixture(t *testing.T, base, out, other, sha string, names []string) 
 		return
 	}
 	exerciseGitHub(t, path, names)
+	equal(t, read(t, builds), previous)
 	runCmd(t, "diff", "-r", out, other)
 	equal(t, runCmd(t, "git", "status", "--porcelain"), "")
 }

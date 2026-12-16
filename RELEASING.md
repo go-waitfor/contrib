@@ -87,13 +87,21 @@ git diff --exit-code HEAD
 test -z "$(git status --porcelain)"
 ```
 
-Use a fresh absolute `OUT` under an existing directory outside the checkout.
-Leave `MODULE` unset. Each integration, including unchanged members, gets
+Use a fresh absolute `OUT` under an existing writable directory outside the
+checkout. Keep temporary files and Go caches outside both the checkout and
+`OUT`. Leave `MODULE` unset. Each integration, including unchanged members, gets
 Linux and macOS tarballs and Windows ZIPs for amd64 and arm64. Each archive
 contains the command, its module's `LICENSE` and applicable notices.
-`checksums.txt` covers the compressed archives. To rehearse reproducibility,
-repeat with `OUT="$work/again"` using the same commit, toolchain and build
-settings, then run `diff -r "$work/dist" "$work/again"`.
+`checksums.txt` covers the compressed archives.
+
+A clean Git status and matching preview can hide ignored Go sources. Release
+targets check for extra `.go` files under `tools` before running repository
+code. The builder checks every integration directory, including imported
+packages, before loading commands and again before exposing the batch.
+This conservative check includes ignored Go files regardless of build tags.
+Use a fresh checkout if it names a local file. Leave local files in place.
+Licenses and notices come from the approved Git tree, so an ignored local
+notice is harmless and a committed notice still ships.
 
 Extract each command into its own fresh directory to keep licenses separate.
 For example, verify the Linux amd64 filesystem command against the preview.
@@ -120,8 +128,21 @@ the entire set from a clean, reviewed commit.
 
 ### Review the local plan
 
-This stage reads the retained files and requires no GitHub login. Check the
-version, SHA, proposed refs and exact upload list against the approved set.
+Use the **same installed Go toolchain** as the original build. The plan first
+checks the approved HEAD, membership, exact filenames and canonical checksums.
+Those checks alone cannot establish which source produced the archives.
+Before printing anything to sign, the plan fetches the approved commit from
+the local repository into a private detached checkout beside `OUT`. It runs
+`release-artifacts` there, compares every archive and the checksum file byte
+for byte, then rechecks the retained batch and the caller's clean HEAD.
+No public tag or GitHub login is required. Normal Go dependency downloads
+may still be needed.
+
+Budget one extra full build and temporary space for a checkout and batch
+**each time** you run the plan, including the repeat before pushing. The
+temporary build is removed on success or ordinary failure. Keep the original
+batch unchanged. Check the version, SHA, proposed refs and exact upload list
+against the approved set.
 There must be six archives per member and one `checksums.txt`. Do not put
 notes or other files in the batch.
 
@@ -142,8 +163,13 @@ test -z "$local_tags"
 test -z "$remote_tags"
 ```
 
-Stop if any proposed tag exists locally or remotely. For a previous
-attempt, use [recovery](#recovery).
+On any verification failure, stop before signing or pushing. Preserve the
+supplied files for inspection, check the toolchain and reported difference,
+and retry from a fresh checkout of the approved SHA. If the batch is wrong,
+build into a new destination and repeat the entire review. After an
+interruption inspect any leftover `.waitfor-verify-*` directory before
+removing it. Stop if any proposed tag exists locally or remotely. For a
+previous attempt, use [recovery](#recovery).
 
 ## Sign and push all tags together
 
@@ -220,7 +246,9 @@ successful write. Keep the original files and inspect remote state first.
   partial or conflicting set. Never move, force or delete published tags.
 - **Missing or changed local output.** Restore the retained batch. A rebuild
   can only be used if the complete canonical checksum file matches the signed
-  digest and every archive verifies. The publisher never rebuilds.
+  digest and every archive verifies. Neither `release-draft` nor
+  `release-publish` rebuilds. Both verify the retained files against the
+  signed refs and reconcile the observed GitHub state on every retry.
 - **Interrupted draft or upload.** Inspect the draft-aware release list and
   the selected ID's assets, including all pages. If creation is uncertain and
   no draft is visible, resolve visibility and permissions before trying again.

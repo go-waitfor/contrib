@@ -12,11 +12,20 @@ endif
 
 .PHONY: modules workspace check test-foundation release-check release-artifacts release-plan release-draft release-publish install-tools
 
-modules workspace release-check release-plan release-draft release-publish:
+modules workspace release-check release-draft release-publish:
 	@$(repo) $@
 
-release-artifacts:
+release-artifacts release-plan:
 	@GOENV=off GOFLAGS= GOEXPERIMENT= GOOS= GOARCH= GOAMD64=v1 GOARM64=v8.0 CGO_ENABLED=0 $(repo) $@
+
+# Check the tooling before go run can compile an extra source, even an ignored one.
+.PHONY: release-tools
+release-check release-artifacts release-plan release-draft release-publish: release-tools
+release-tools:
+	@set -eu; extra=$$(git ls-files --others -- 'tools/*.go'); \
+	if [ -n "$$extra" ]; then \
+		printf 'Unexpected Go source, use a fresh checkout:\n%s\n' "$$extra" >&2; exit 1; \
+	fi
 
 check:
 	@set -eu; dirs=$$($(repo) check); \

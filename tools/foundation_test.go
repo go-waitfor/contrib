@@ -141,6 +141,8 @@ func fixture(t *testing.T) string {
 	}
 	t.Chdir(root)
 	runCmd(t, "git", "init", "-q", "-b", "main")
+	// Even pre-commit tests of invalid metadata need tracked release tooling.
+	runCmd(t, "git", "add", "tools")
 	runCmd(t, "git", "config", "user.name", "Fixture")
 	runCmd(t, "git", "config", "user.email", "fixture@example.org")
 	return base
