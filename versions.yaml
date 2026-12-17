@@ -6,6 +6,7 @@ module-sets:
       - github.com/go-waitfor/contrib/http
       - github.com/go-waitfor/contrib/mongodb
       - github.com/go-waitfor/contrib/mysql
+      - github.com/go-waitfor/contrib/net
       - github.com/go-waitfor/contrib/postgres
       - github.com/go-waitfor/contrib/proc
 excluded-modules:
