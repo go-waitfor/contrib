@@ -6,6 +6,12 @@ Independently installable resource checks for
 | Integration | Scheme | Go import path | Documentation | License |
 | --- | --- | --- | --- | --- |
 | Filesystem | `file` | `github.com/go-waitfor/contrib/fs` | [Usage](fs/README.md) | [Apache 2.0](fs/LICENSE) |
+| HTTP | `http`, `https` | `github.com/go-waitfor/contrib/http` | [Usage](http/README.md) | [Apache 2.0](http/LICENSE) |
+| MongoDB | `mongodb`, `mongodb+srv` | `github.com/go-waitfor/contrib/mongodb` | [Usage](mongodb/README.md) | [Apache 2.0](mongodb/LICENSE) |
+| MySQL | `mysql` | `github.com/go-waitfor/contrib/mysql` | [Usage](mysql/README.md) | [Apache 2.0](mysql/LICENSE) |
+| Network | `tcp`, `unix`, `tls` | `github.com/go-waitfor/contrib/net` | [Usage](net/README.md) | [MIT](net/LICENSE) |
+| PostgreSQL | `postgres`, `postgresql` | `github.com/go-waitfor/contrib/postgres` | [Usage](postgres/README.md) | [Apache 2.0](postgres/LICENSE) |
+| Process | `proc` | `github.com/go-waitfor/contrib/proc` | [Usage](proc/README.md) | [Apache 2.0](proc/LICENSE) |
 
 Each integration provides a [standalone command](CLI.md) in its own Go
 module. For example, [waitfor-fs](fs/README.md#standalone-command) accepts a

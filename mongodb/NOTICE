@@ -1,0 +1,7 @@
+Based on go-waitfor/waitfor-mongodb (v2.0.0)
+by Tim Voronov and upstream contributors.
+https://github.com/go-waitfor/waitfor-mongodb/tree/961b857d70c94ca8c201d2a1ad7b2fc90fb0ef76
+
+The Waitfor contrib migration changes the module path and test imports,
+adds a standalone command and regression tests, and updates documentation.
+Cleanup errors remain intentionally ignored, now explicitly for lint.

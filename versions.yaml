@@ -3,5 +3,11 @@ module-sets:
     version: v1.0.0
     modules:
       - github.com/go-waitfor/contrib/fs
+      - github.com/go-waitfor/contrib/http
+      - github.com/go-waitfor/contrib/mongodb
+      - github.com/go-waitfor/contrib/mysql
+      - github.com/go-waitfor/contrib/net
+      - github.com/go-waitfor/contrib/postgres
+      - github.com/go-waitfor/contrib/proc
 excluded-modules:
   - github.com/go-waitfor/contrib/tools

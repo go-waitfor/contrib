@@ -1,0 +1,6 @@
+Based on go-waitfor/waitfor-http (v2.0.0)
+by Tim Voronov and upstream contributors.
+https://github.com/go-waitfor/waitfor-http/tree/cf9a8a9ff77c6b5694c3890e79d3b17e251ef7a0
+
+The Waitfor contrib migration changes the module path and test imports,
+adds a standalone command and regression tests, and updates documentation.

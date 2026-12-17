@@ -1,0 +1,8 @@
+Based on go-waitfor/waitfor-net (draft PR #1)
+by Tim Voronov. Copyright (c) 2026 go-waitfor.
+https://github.com/go-waitfor/waitfor-net/tree/a3bb58b572b6efa328ecf788ff9efddf80198be5
+
+The Waitfor contrib migration changes the module path and test imports,
+adds a standalone command and regression tests, and updates documentation.
+Cleanup errors remain intentionally ignored, now explicitly for lint.
+Two boolean expressions have equivalent lint-driven rewrites.

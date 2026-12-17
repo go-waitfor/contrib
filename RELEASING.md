@@ -11,8 +11,8 @@ multiple sets with the same nonzero major version.
 
 1. Follow the [tool installation and checks](CONTRIBUTING.md#commands).
    Use a clean, disposable clone on a branch. Review the release membership,
-   bump the single version and commit the intended changes. Start with
-   v1.0.0 when the first integration is ready.
+   bump the single version and commit the intended changes. Keep v1.0.0 for
+   the initial batch.
 2. Run the following in that clone. The preview refuses empty or dirty
    releases. Preparation creates a local branch and can run go mod tidy.
 
@@ -37,7 +37,8 @@ multiple sets with the same nonzero major version.
 ## Prepare the approved batch
 
 One additional signed annotated tag, `contrib-<version>`, gives the GitHub
-Release a stable URL. For v1.0.0, sign both `fs/v1.0.0` and `contrib-v1.0.0`.
+Release a stable URL. Sign every module tag in the preview and the
+batch tag (for example, `contrib-v1.0.0`).
 Only module tags belong to Multimod. The GitHub title is
 `Waitfor Contrib v1.0.0`. The batch tag signs the SHA-256 of the complete
 `checksums.txt`, including its final newline. That file binds all compressed
