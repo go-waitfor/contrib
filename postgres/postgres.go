@@ -1,16 +1,19 @@
-// Modified from go-waitfor/waitfor-postgres v2.0.0 to explicitly ignore cleanup errors.
+// Modified from go-waitfor/waitfor-postgres v2.0.0 for cancellation and connection cleanup.
 
 // Package postgres checks PostgreSQL readiness with waitfor.
 package postgres
 
 import (
 	"context"
-	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"fmt"
+	"net"
 	"net/url"
+	"time"
 
 	"github.com/go-waitfor/waitfor/v2"
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 )
 
 // Scheme is the default PostgreSQL URL scheme and driver name.
@@ -40,12 +43,74 @@ func New(u *url.URL) (waitfor.Resource, error) {
 
 // Test opens a connection and pings the database.
 func (s *Postgres) Test(ctx context.Context) error {
-	// lib/pq needs the scheme to recognize a URL instead of a key-value DSN.
-	db, err := sql.Open(Scheme, s.url.String())
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	connector, err := pq.NewConnector(s.url.String())
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }()
 
-	return db.PingContext(ctx)
+	err = ping(ctx, connector)
+	if ctx.Err() != nil {
+		return errors.Join(ctx.Err(), err)
+	}
+	return err
+}
+
+func ping(ctx context.Context, connector *pq.Connector) error {
+	// One connection per attempt. Leave retries to Waitfor.
+	d := &attemptDialer{ctx: ctx}
+	connector.Dialer(d)
+	defer d.close()
+
+	conn, err := connector.Connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+
+	// The socket already follows ctx. Avoid lib/pq's asynchronous cancel
+	// request, which opens a second connection with its own timeout.
+	return conn.(driver.Pinger).Ping(context.WithoutCancel(ctx))
+}
+
+// lib/pq v1.10.9 uses DialTimeout for connect_timeout and clears the
+// socket deadline after startup. Keep cancellation active through Close.
+type attemptDialer struct {
+	ctx     context.Context
+	cleanup func()
+}
+
+func (d *attemptDialer) Dial(network, address string) (net.Conn, error) {
+	return d.DialTimeout(network, address, 0)
+}
+
+func (d *attemptDialer) DialTimeout(network, address string, timeout time.Duration) (net.Conn, error) {
+	dialer := net.Dialer{Timeout: timeout}
+	conn, err := dialer.DialContext(d.ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+
+	done := make(chan struct{})
+	stop := context.AfterFunc(d.ctx, func() {
+		_ = conn.Close()
+		close(done)
+	})
+	d.cleanup = func() {
+		if stop() {
+			// Also covers failures before Connect hands us a driver.Conn.
+			_ = conn.Close()
+		} else {
+			<-done
+		}
+	}
+	return conn, nil
+}
+
+func (d *attemptDialer) close() {
+	if d.cleanup != nil {
+		d.cleanup()
+	}
 }

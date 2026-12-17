@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/go-waitfor/waitfor/v2"
+	"github.com/stretchr/testify/require"
 )
 
 func TestOptions(t *testing.T) {
@@ -155,30 +157,100 @@ func TestExecutable(t *testing.T) {
 	check(1, "waitfor-postgres: resource unavailable\n", "--attempts=1", missing)
 	check(1, "", "--quiet", "--attempts=1", missing)
 	check(1, "waitfor-postgres: timed out\n", "--timeout=50ms", missing)
-	if runtime.GOOS == "linux" {
-		for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
-			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-			if err != nil {
-				t.Fatal(err)
+}
+
+func TestStalledExecutable(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux signal and deadline checks")
+	}
+	bin := build(t)
+	for _, tc := range []struct {
+		name    string
+		signal  os.Signal
+		options string
+	}{
+		{"deadline", nil, ""},
+		{"SIGINT", os.Interrupt, "?sslmode=disable"},
+		{"SIGTERM", syscall.SIGTERM, "?connect_timeout=10"},
+	} {
+		for _, quiet := range []bool{false, true} {
+			name := tc.name
+			if quiet {
+				name += "-quiet"
 			}
-			t.Cleanup(func() { _ = listener.Close() })
-			if err := listener.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-				t.Fatal(err)
-			}
-			target := strings.Replace(missing, addr, listener.Addr().String(), 1)
-			out, msg := invoke(t, bin, 1, func(p *os.Process) error {
-				conn, err := listener.Accept()
-				if err != nil {
-					return err
-				}
-				defer func() { _ = conn.Close() }()
-				return p.Signal(sig)
-			}, target)
-			if out != "" || msg != "waitfor-postgres: canceled\n" {
-				t.Errorf("unexpected output after %v", sig)
-			}
+			t.Run(name, func(t *testing.T) {
+				testStalledCommand(t, bin, tc.signal, tc.options, quiet)
+			})
 		}
 	}
+}
+
+func testStalledCommand(t *testing.T, bin string, signal os.Signal, options string, quiet bool) {
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+	watchdog := time.Now().Add(5 * time.Second)
+	require.NoError(t, ln.SetDeadline(watchdog))
+	ctx, cancel := context.WithDeadline(t.Context(), watchdog)
+	defer cancel()
+	args := []string{"postgres://test:secret@" + ln.Addr().String() + "/app" + options}
+	want := "waitfor-postgres: canceled\n"
+	if signal == nil {
+		args = append([]string{"--timeout=100ms"}, args...)
+		want = "waitfor-postgres: timed out\n"
+	}
+	if quiet {
+		args = append([]string{"--quiet"}, args...)
+		want = ""
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = []string{"GORACE=atexit_sleep_ms=0"}
+	var out, msg bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &msg
+	start := time.Now()
+	require.NoError(t, cmd.Start())
+	defer func() {
+		if cmd.ProcessState == nil {
+			cancel()
+			_ = cmd.Wait()
+		}
+	}()
+	c, err := ln.Accept()
+	require.NoError(t, err)
+	defer func() { _ = c.Close() }()
+	require.NoError(t, c.SetReadDeadline(watchdog))
+	var size uint32
+	require.NoError(t, binary.Read(c, binary.BigEndian, &size))
+	require.True(t, size >= 8 && size < 65536)
+	packet := make([]byte, size-4)
+	_, err = io.ReadFull(c, packet)
+	require.NoError(t, err)
+	if options == "?sslmode=disable" {
+		require.Equal(t, uint32(196608), binary.BigEndian.Uint32(packet))
+	} else {
+		require.Equal(t, uint32(80877103), binary.BigEndian.Uint32(packet))
+	}
+
+	by := start.Add(100*time.Millisecond + time.Second)
+	if signal != nil {
+		start = time.Now()
+		by = start.Add(time.Second)
+		require.NoError(t, cmd.Process.Signal(signal))
+	}
+	require.NoError(t, c.SetReadDeadline(by))
+	_, err = c.Read(make([]byte, 1))
+	require.True(t, errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET), "client did not close: %v", err)
+	err = cmd.Wait()
+	elapsed := time.Since(start)
+	t.Logf("exit after %v", elapsed)
+	require.True(t, time.Now().Before(by))
+	if signal == nil {
+		require.GreaterOrEqual(t, elapsed, 100*time.Millisecond)
+	}
+	require.Error(t, err)
+	require.Equal(t, 1, cmd.ProcessState.ExitCode())
+	require.Empty(t, out.String())
+	require.Equal(t, want, msg.String())
 }
 
 func TestIntegration(t *testing.T) {

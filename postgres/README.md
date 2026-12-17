@@ -54,9 +54,10 @@ go install github.com/go-waitfor/contrib/postgres/cmd/waitfor-postgres@v1.0.0
 ```
 
 Pass one URL after the [common flags](../CLI.md). Both `postgres://` and
-`postgresql://` pass the complete URL to lib/pq. Each attempt opens a
-database handle, calls PingContext and closes the handle. Set
-`connect_timeout` to bound connection setup. For certificate verification,
+`postgresql://` pass the complete URL to lib/pq. Each attempt opens one
+connection, pings and closes it. Cancellation and the overall wait deadline
+interrupt dialing, SSL negotiation, startup and ping. A shorter
+`connect_timeout` still limits connection setup. For certificate verification,
 provide the trusted CA file with `sslrootcert` and use `sslmode=verify-full`.
 
 Avoid putting secrets in process arguments on shared hosts. To exercise
