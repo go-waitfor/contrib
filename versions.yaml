@@ -3,5 +3,6 @@ module-sets:
     version: v1.0.0
     modules:
       - github.com/go-waitfor/contrib/fs
+      - github.com/go-waitfor/contrib/http
 excluded-modules:
   - github.com/go-waitfor/contrib/tools
