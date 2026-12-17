@@ -18,7 +18,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -580,37 +579,4 @@ func TestRegistryReconcile(t *testing.T) {
 			t.Fatal(f.log())
 		}
 	})
-}
-
-// The test executable acts as the configured Docker credential helper. It
-// records each call and answers only a read for ghcr.io.
-func credentialHelper() {
-	log.SetFlags(0)
-	dir := os.Getenv("FAKE_CREDENTIALS")
-	input, err := io.ReadAll(os.Stdin)
-	if err != nil {
-		log.Fatal(err)
-	}
-	call := strings.Join(os.Args[1:], " ") + " " + strings.TrimSpace(string(input))
-	calls, err := os.OpenFile(filepath.Join(dir, "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
-	if err != nil {
-		log.Fatal(err)
-	}
-	if _, err := fmt.Fprintln(calls, call); err != nil {
-		log.Fatal(err)
-	}
-	if err := calls.Close(); err != nil {
-		log.Fatal(err)
-	}
-	if call != "get ghcr.io" {
-		fmt.Print("credentials not found in native keychain")
-		os.Exit(1)
-	}
-	secret, err := os.ReadFile(filepath.Join(dir, "secret"))
-	if err != nil {
-		log.Fatal(err)
-	}
-	if err := json.NewEncoder(os.Stdout).Encode(map[string]string{"ServerURL": "ghcr.io", "Username": "fixture", "Secret": string(secret)}); err != nil {
-		log.Fatal(err)
-	}
 }

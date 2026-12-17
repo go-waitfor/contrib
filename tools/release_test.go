@@ -15,22 +15,14 @@ func commit(t *testing.T, msg string) string {
 	return runCmd(t, "git", "rev-parse", "HEAD")
 }
 
-func signingKey(t *testing.T, base string) {
-	t.Helper()
-	key := filepath.Join(base, "sign")
-	runCmd(t, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)
-	write(t, key+".allowed", "fixture@example.org "+read(t, key+".pub"))
-	runCmd(t, "git", "config", "gpg.format", "ssh")
-	runCmd(t, "git", "config", "user.signingkey", key)
-	runCmd(t, "git", "config", "gpg.ssh.allowedSignersFile", key+".allowed")
-}
-
 func TestRelease(t *testing.T) {
 	base := fixture(t)
 	populate(t)
-	signingKey(t, base)
+	runCmd(t, "git", "config", "tag.gpgSign", "true")
+	fakeGitHub(t, base)
 	remote := filepath.Join(base, "origin.git")
 	runCmd(t, "git", "init", "--bare", "-q", remote)
+	runCmd(t, "git", "remote", "add", "origin", remote)
 
 	first := commit(t, "review v1.0.0")
 	rehearse(t, remote, "v1.0.0", first)
@@ -57,6 +49,80 @@ func atomicConflict(t *testing.T, base, first string, refs []string) {
 	reject(t, "rejected", append([]string{"git", "push", "--atomic", conflict}, refs...)...)
 	equal(t, runCmd(t, "git", "ls-remote", "--tags", conflict), before)
 	t.Log("atomic push rejected, conflicting remote unchanged")
+}
+
+func TestConflictingTags(t *testing.T) {
+	base := fixture(t)
+	service := fakeGitHub(t, base)
+	old := commit(t, "earlier revision")
+	write(t, "change", "reviewed")
+	b := (release{[]string{"fs"}, "v1.2.3", commit(t, "review")}).batch("")
+	b.assets = []asset{describe("checksums.txt", []byte("reviewed\n"))}
+	t.Setenv("GIT_COMMITTER_NAME", "Fixture")
+	t.Setenv("GIT_COMMITTER_EMAIL", "fixture@example.org")
+	for _, tc := range []struct{ name, reason string }{
+		{"partial set", "annotated tag"},
+		{"local only", "differs from local"},
+		{"remote only", "annotated tag"},
+		{"different object", "differs from local"},
+		{"lightweight", "annotated tag"},
+		{"wrong commit", "annotated tag"},
+		{"alias", "name itself"},
+		{"nested", "point directly"},
+		{"wrong digest", "annotation mismatch"},
+		{"extra text", "annotation mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, remote := t.TempDir(), t.TempDir()
+			runCmd(t, "git", "clone", "-q", ".", repo)
+			runCmd(t, "git", "clone", "-q", "--bare", ".", remote)
+			t.Chdir(repo)
+			runCmd(t, "git", "remote", "set-url", "origin", remote)
+			mod, batch := strings.TrimPrefix(b.refs[0], "refs/tags/"), b.tag
+			tag := func(dir, name, target, msg string) {
+				runCmd(t, "git", "-C", dir, "tag", "-a", "--no-sign", "-m", msg, name, target)
+			}
+			tag(".", mod, b.sha, b.tagMessage(b.refs[0]))
+			push := b.refs
+			switch tc.name {
+			case "partial set":
+				push = b.refs[:1]
+			case "remote only":
+				tag(remote, batch, b.sha, b.message())
+				push = b.refs[:1]
+			case "different object":
+				tag(".", batch, b.sha, b.message())
+				t.Setenv("GIT_COMMITTER_NAME", "Other")
+				tag(remote, batch, b.sha, b.message())
+				push = b.refs[:1]
+			case "local only":
+				tag(".", batch, b.sha, b.message())
+				push = nil
+			case "lightweight":
+				runCmd(t, "git", "tag", "--no-sign", batch, b.sha)
+			case "wrong commit":
+				tag(".", batch, old, b.message())
+			case "alias":
+				tag(".", "other", b.sha, b.message())
+				runCmd(t, "git", "update-ref", b.refs[1], "refs/tags/other")
+			case "nested":
+				tag(".", batch, b.refs[0], b.message())
+			case "wrong digest":
+				tag(".", batch, b.sha, "checksums.txt SHA256 "+strings.Repeat("0", 64))
+			case "extra text":
+				tag(".", batch, b.sha, b.message()+"\n\nmore")
+			}
+			if len(push) > 0 {
+				runCmd(t, append([]string{"git", "push", "origin"}, push...)...)
+			}
+			before := runCmd(t, "git", "ls-remote", "origin")
+			if err := b.pushTags(); err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("expected %q, got %v", tc.reason, err)
+			}
+			equal(t, runCmd(t, "git", "ls-remote", "origin"), before)
+			equal(t, read(t, service), "{}")
+		})
+	}
 }
 
 func rehearse(t *testing.T, remote, version, sha string) []string {
@@ -86,20 +152,31 @@ func rehearse(t *testing.T, remote, version, sha string) []string {
 		runCmd(t, "git", "rev-parse", sha+"^{tree}"))
 	equal(t, runCmd(t, "git", "rev-parse", "HEAD"), sha)
 	equal(t, runCmd(t, append([]string{"git", "ls-remote", remote}, refs...)...), "")
-	runCmd(t, "multimod", "tag", "--module-set-name", "stable-v1", "--commit-hash", sha, "--print-tags")
-	equal(t, runCmd(t, "git", "tag", "-l", "*/"+version), strings.Join(tags, "\n"))
-	for _, ref := range refs {
-		runCmd(t, "git", "verify-tag", ref)
-		equal(t, runCmd(t, "git", "rev-parse", ref+"^{}"), sha)
+	b := (release{members, version, sha}).batch(filepath.Join(t.TempDir(), "out"))
+	if err := os.Mkdir(b.out, 0700); err != nil {
+		t.Fatal(err)
 	}
-	runCmd(t, append([]string{"git", "push", "--atomic", remote}, refs...)...)
+	for _, name := range b.archives() {
+		write(t, filepath.Join(b.out, name), name)
+	}
+	if err := checksums(b.out, b.archives()); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.inspectAssets(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.pushTags(); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, runCmd(t, "git", "tag", "-l", "*/"+version), strings.Join(tags, "\n"))
+	refs = b.refs
 	for _, ref := range refs {
 		for _, suffix := range []string{"", "^{}"} {
 			equal(t, runCmd(t, "git", "-C", remote, "rev-parse", ref+suffix),
 				runCmd(t, "git", "rev-parse", ref+suffix))
 		}
 	}
-	t.Logf("verified signed tags at %s: %v", sha, tags)
+	t.Logf("verified annotated tags at %s: %v", sha, tags)
 	return refs
 }
 

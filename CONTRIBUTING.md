@@ -26,8 +26,8 @@ entries whose go.mod is missing. It preserves valid symlinked checkouts,
 external and nested uses, tools and workspace overrides. A symlinked
 checkout stays local and never joins the release set.
 
-For the complete CI pass on Linux amd64, install Git with SSH signing support
-(2.34+), OpenSSH, curl, tar, sha256sum and a C compiler for the race detector.
+For the complete CI pass on Linux amd64, install Git, curl, tar, sha256sum
+and a C compiler for the race detector.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -41,9 +41,11 @@ including the parent module its go.mod replaces. `FULL=1` also installs the
 checksum-verified golangci-lint v2.16.0 binary and adds lint and race checks.
 Set `BINDIR` to an absolute directory on PATH to change the destination.
 
-Foundation tests run these same targets in temporary repositories, even
-before the first migration. They use disposable SSH keys and local Git
-remotes. Public Go dependencies require access to the Go proxy.
+Foundation tests rehearse the [release workflows](RELEASING.md) in
+temporary repositories with local Git remotes, fake GitHub and a loopback
+registry. The full suite builds the entire current batch twice. No release
+credentials or signing keys are needed. Public Go dependencies require
+access to the Go proxy.
 
 ## Add one integration
 
@@ -93,7 +95,7 @@ make check
 
 ## Verify a consumer
 
-The foundation rehearsal resolves a signed fixture tag through a local bare
+The foundation rehearsal resolves an annotated fixture tag through a local bare
 remote in a fresh module cache. For a published module, set `MODULE` to its
 directory and `VERSION` to the Go version (for example, `v1.0.0`). Check the
 graph for unexpected drivers, sibling modules or replacements.

@@ -63,8 +63,25 @@ func planFailures(t *testing.T, base, out, sha string, names []string) {
 	const archive = "waitfor-fs_1.23.4_linux_amd64.tar.gz"
 	wrong := filepath.Join(base, "substituted")
 	runCmd(t, "cp", "-R", out, wrong)
-	runCmd(t, "cp", filepath.Join(wrong, strings.Replace(archive, "amd64", "arm64", 1)), filepath.Join(wrong, archive))
 	builds := read(t, filepath.Join(base, "builds"))
+	extra, file := filepath.Join(wrong, "extra"), filepath.Join(wrong, archive)
+	write(t, extra, "unexpected")
+	reject(t, "unexpected asset", "make", "release-plan", "OUT="+wrong)
+	if err := os.Remove(extra); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	reject(t, "missing asset", "make", "release-plan", "OUT="+wrong)
+	if err := os.Symlink(filepath.Join(out, archive), file); err != nil {
+		t.Fatal(err)
+	}
+	reject(t, "regular file", "make", "release-plan", "OUT="+wrong)
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(t, "cp", filepath.Join(wrong, strings.Replace(archive, "amd64", "arm64", 1)), file)
 	reject(t, "canonical", "make", "release-plan", "OUT="+wrong)
 	equal(t, read(t, filepath.Join(base, "builds")), builds)
 	if err := os.Remove(filepath.Join(wrong, "checksums.txt")); err != nil {
@@ -80,6 +97,14 @@ func planFailures(t *testing.T, base, out, sha string, names []string) {
 
 	// Commit different, valid code, build it, then restore the approved checkout.
 	defer runCmd(t, "git", "switch", "--detach", sha)
+	const stale = "package fs\n\nfunc Version() string {\n\treturn \"0.1.0\"\n}\n"
+	write(t, "fs/version.go", stale)
+	unprepared := commit(t, "leave a version change for Multimod")
+	reject(t, "multimod preparation differs", "make", "release-plan", "APPROVED="+unprepared, "OUT="+out)
+	equal(t, read(t, "fs/version.go"), stale)
+	equal(t, runCmd(t, "git", "rev-parse", "HEAD"), unprepared)
+	runCmd(t, "git", "switch", "--detach", sha)
+
 	write(t, "fs/cmd/waitfor-fs/local.go", "package main\nfunc init() { releaseVersion = \"changed\" }\n")
 	commit(t, "different source, same version")
 	changed := filepath.Join(base, "different source")

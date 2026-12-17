@@ -1,0 +1,80 @@
+name: Publish release and images
+on:
+  workflow_dispatch:
+    inputs:
+      draft_id:
+        description: 'Reviewed numeric draft ID. Authorizes GitHub publication and GHCR image uploads. Package visibility is unchanged.'
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: contrib-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'go-waitfor/contrib' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      commit: ${{ steps.resolve.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Resolve reviewed ID to a tagged commit on main
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ inputs.draft_id }}
+        run: |
+          commit=$(make -s release-resolve)
+          git switch --detach "$commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - name: Install pinned tools at the release commit
+        run: |
+          make install-tools
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Verify and publish the exact reviewed draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ inputs.draft_id }}
+        run: make -s release-publish | tee -a "$GITHUB_STEP_SUMMARY"
+
+  images:
+    needs: publish
+    if: github.repository == 'go-waitfor/contrib' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.publish.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Install pinned tools at the release commit
+        run: |
+          make install-tools
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Publish and verify versioned images from the published archives
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ inputs.draft_id }}
+        run: |
+          make -s release-publish-images | sed 's/^/    /' | tee -a "$GITHUB_STEP_SUMMARY"

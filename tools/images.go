@@ -69,6 +69,9 @@ func (b batch) assembleImages(path, dest string) (err error) {
 			return fmt.Errorf("%s: %w", dir, err)
 		}
 	}
+	if err := b.checkLayouts(stage); err != nil {
+		return err
+	}
 	if err := b.revalidate(); err != nil {
 		return err
 	}

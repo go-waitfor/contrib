@@ -5,19 +5,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
 
-func publishFixture(t *testing.T, base, out, other, images, sha string, names []string) {
+func previewFixture(t *testing.T, base, out, other, images, sha string, names []string) {
 	t.Helper()
 	path := fakeGitHub(t, base)
-	notes := filepath.Join(base, "notes.md")
-	write(t, notes, "Reviewed changes\n")
 	t.Setenv("APPROVED", sha)
 	t.Setenv("OUT", out)
-	t.Setenv("NOTES", notes)
 	runCmd(t, "git", "switch", "--detach", sha)
 	refs := []string{"refs/tags/alpha/v1.23.4", "refs/tags/bravo/v1.23.4", "refs/tags/fs/v1.23.4", "refs/tags/contrib-v1.23.4"}
 	msg := fmt.Sprintf("checksums.txt SHA256 %x", sha256.Sum256([]byte(read(t, filepath.Join(out, "checksums.txt")))))
@@ -38,7 +34,7 @@ func publishFixture(t *testing.T, base, out, other, images, sha string, names []
 	write(t, ".git/info/exclude", "")
 	want := "version v1.23.4\ncommit " + sha + "\nbatch contrib-v1.23.4\ntitle Waitfor Contrib v1.23.4\n" + msg + "\nref " + strings.Join(refs, "\nref ") + "\nasset " + strings.Join(names, "\nasset ")
 	equal(t, plan, want+"\n")
-	t.Run("pre-signing failures", func(t *testing.T) {
+	t.Run("plan failures", func(t *testing.T) {
 		planFailures(t, base, out, sha, names)
 	})
 	equal(t, runCmd(t, "git", "show-ref"), before)
@@ -49,182 +45,171 @@ func publishFixture(t *testing.T, base, out, other, images, sha string, names []
 	reject(t, "APPROVED", "make", "release-plan", "APPROVED="+sha[:10])
 	reject(t, "MODULE", "make", "release-plan", "MODULE=alpha")
 	equal(t, read(t, builds), previous)
-	reject(t, "DRAFT_ID", "make", "release-publish")
-	reject(t, "separately", "make", "release-draft", "release-publish", "DRAFT_ID=42")
-	reject(t, "NOTES", "make", "release-draft", "NOTES="+filepath.Join(out, names[0]))
 	equal(t, read(t, path), "{}")
 	t.Logf("read-only pre-tag plan, zero GitHub calls\n%s", plan)
 
-	signingKey(t, base)
-	remote := filepath.Join(base, "release.git")
-	runCmd(t, "git", "init", "-q", "--bare", remote)
-	runCmd(t, "git", "remote", "add", "origin", "https://github.com/other/repo")
-	reject(t, "expected origin", "make", "release-draft")
-	runCmd(t, "git", "remote", "set-url", "origin", "https://github.com/go-waitfor/contrib")
-	runCmd(t, "git", "config", "url.file://"+filepath.Join(base, "conflict.git")+".insteadOf", "https://github.com/go-waitfor/contrib")
-	runCmd(t, "multimod", "tag", "--module-set-name", "stable-v1", "--commit-hash", sha, "--print-tags")
-	const tag = "contrib-v1.23.4"
-	runCmd(t, "git", "tag", "-s", tag, sha, "-m", msg)
-	for _, ref := range refs {
-		runCmd(t, "git", "verify-tag", ref)
-		equal(t, runCmd(t, "git", "rev-parse", ref+"^{}"), sha)
+	r := release{[]string{"alpha", "bravo", "fs"}, "v1.23.4", sha}
+	b, err := r.plan()
+	if err != nil {
+		t.Fatal(err)
 	}
-	atomicConflict(t, base, sha, refs)
-	reject(t, "remote refs/tags", "make", "release-draft")
-	runCmd(t, "git", "config", "--unset", "url.file://"+filepath.Join(base, "conflict.git")+".insteadOf")
-	runCmd(t, "git", "config", "url.file://"+remote+".insteadOf", "https://github.com/go-waitfor/contrib")
-	equal(t, read(t, builds), previous)
-	equal(t, runPlan(t, base, out, sha, ""), plan)
-	previous = read(t, builds)
-	runCmd(t, append([]string{"git", "push", "--atomic", "--no-follow-tags", "origin"}, refs...)...)
-	signed := runCmd(t, "git", "rev-parse", tag)
-	runCmd(t, "git", "tag", "-f", "-a", tag, sha, "-m", msg)
-	reject(t, "verify-tag", "make", "release-draft")
-	runCmd(t, "git", "tag", "-f", "-s", tag, sha, "-m", msg, "-m", msg)
-	reject(t, "signed checksum mismatch", "make", "release-draft")
-	runCmd(t, "git", "tag", "-f", "-s", "alpha/v1.23.4", sha, "-m", "different signed object")
-	runCmd(t, "git", "update-ref", refs[3], signed)
-	reject(t, "remote refs/tags/alpha", "make", "release-draft")
-	runCmd(t, "git", "update-ref", refs[0], runCmd(t, "git", "-C", remote, "rev-parse", refs[0]))
-	t.Run("batch failures", func(t *testing.T) {
-		t.Setenv("OUT", other)
-		file := filepath.Join(other, names[1])
-		extra := filepath.Join(other, "extra")
-		write(t, extra, "extra")
-		reject(t, "unexpected asset", "make", "release-draft")
-		if err := os.Remove(extra); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Remove(file); err != nil {
-			t.Fatal(err)
-		}
-		reject(t, "missing asset", "make", "release-draft")
-		if err := os.Symlink(filepath.Join(out, names[1]), file); err != nil {
-			t.Fatal(err)
-		}
-		reject(t, "regular file", "make", "release-draft")
-		if err := os.Remove(file); err != nil {
-			t.Fatal(err)
-		}
-		write(t, file, "changed")
-		reject(t, "canonical", "make", "release-draft")
-		if err := os.Remove(filepath.Join(other, names[0])); err != nil {
-			t.Fatal(err)
-		}
-		if err := checksums(other, names[1:]); err != nil {
-			t.Fatal(err)
-		}
-		reject(t, "signed checksum mismatch", "make", "release-draft")
-		runCmd(t, "cp", filepath.Join(out, names[1]), file)
-		runCmd(t, "cp", filepath.Join(out, names[0]), other)
-	})
-	equal(t, read(t, path), "{}")
-	if !t.Run("tagged consumer", func(t *testing.T) {
-		t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(base, "consumer.gitconfig"))
-		localModules(t, base, remote)
-		t.Setenv("GOBIN", filepath.Join(base, "consumer-bin"))
-		t.Chdir(base)
-		runCmd(t, "go", "install", prefix+"fs/cmd/waitfor-fs@v1.23.4")
-		equal(t, runCmd(t, filepath.Join(base, "consumer-bin", "waitfor-fs"), "--version"), "waitfor-fs v1.23.4")
-	}) {
-		return
-	}
-	exerciseGitHub(t, path, names)
-	t.Run("registry", func(t *testing.T) {
-		exerciseRegistry(t, base, images, names)
-	})
-	equal(t, read(t, builds), previous)
-	runCmd(t, "diff", "-r", out, other)
-	equal(t, runCmd(t, "git", "status", "--porcelain"), "")
+	layoutFailures(t, b, images)
 }
 
-func exerciseGitHub(t *testing.T, path string, names []string) {
-	t.Helper()
-	writes := func(want ...string) {
-		t.Helper()
-		got := loadService(t, path).Writes
-		if !slices.Equal(got, want) {
-			t.Fatalf("writes %v, want %v", got, want)
+// A smaller batch keeps repeated failures and fresh-runner retries affordable.
+func TestReleaseRecovery(t *testing.T) {
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := fixture(t)
+	dirs := []string{"fs", "net"}
+	for _, dir := range dirs {
+		if err := os.CopyFS(dir, os.DirFS(filepath.Join(root, dir))); err != nil {
+			t.Fatal(err)
 		}
 	}
-	reject(t, "expected reviewed ID", "make", "release-publish", "DRAFT_ID=42")
-	writes()
+	const version = "v1.23.4"
+	metadata(t, version, dirs...)
+	if err := os.MkdirAll("docs/releases", 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, "docs/releases/"+version+".md", "Reviewed changes\n")
+	sha := commit(t, "review release")
+	f := newRehearsal(t, base, release{dirs, version, sha})
+	runCmd(t, "git", "config", "--global", "tag.gpgSign", "true")
+	reject(t, "separately", "make", "release-prepare", "release-publish")
+	reject(t, "separately", "make", "release-publish", "release-publish-images")
+	f.job(t, "release-prepare", "manual dispatch", "GITHUB_REF=refs/heads/other")
+	f.job(t, "release-prepare", "manual dispatch", "GITHUB_REPOSITORY=other/contrib")
+	f.job(t, "release-prepare", "manual dispatch", "GITHUB_EVENT_NAME=push")
+	f.job(t, "release-prepare", "dispatch SHA", "GITHUB_SHA="+strings.Repeat("0", 40))
+	f.job(t, "release-prepare", "stable-v1 version", "RELEASE_VERSION=v1.0.0")
+	f.job(t, "release-prepare", "MODULE", "MODULE=net")
+	equal(t, read(t, f.pushes), "")
+	equal(t, read(t, f.service), "{}")
+
+	t.Setenv("LOSE_PUSH", "1")
+	f.job(t, "release-prepare", "lost push reply")
+	t.Setenv("LOSE_PUSH", "")
+	tags := runCmd(t, "git", "ls-remote", "--tags", f.remote)
+	equal(t, runCmd(t, "git", "-C", f.remote, "tag"), "contrib-v1.23.4\nfs/v1.23.4\nnet/v1.23.4")
+	if len(loadService(t, f.service).Writes) > 0 {
+		t.Fatal("draft before consumer checks")
+	}
+
+	// Rerun the old Prepare job. Publish will dispatch at this new main.
+	metadata(t, "v1.23.5", dirs...)
+	write(t, "docs/releases/"+version+".md", "Later edits must never enter the reviewed release\n")
+	write(t, "docs/releases/v1.23.5.md", "Next release\n")
+	advanced := commit(t, "start work on the next version")
+	runCmd(t, "git", "-C", f.remote, "fetch", "-q", filepath.Join(base, "repo"), "refs/heads/main:refs/heads/main")
+	equal(t, runCmd(t, "git", "-C", f.remote, "rev-parse", "main"), advanced)
+	t.Logf("pushed all tags at %s, lost reply and interrupted read-back, main advanced to %s", sha, advanced)
+
 	t.Setenv("LOSE_RESPONSE", "create")
-	reject(t, "uncertain create", "make", "release-draft")
-	writes("create")
-	t.Setenv("LOSE_RESPONSE", names[2])
-	reject(t, "uncertain upload", "make", "release-draft")
-	writes("create", names[0], names[1], names[2])
+	t.Setenv("PROPAGATION", t.TempDir())
+	f.job(t, "release-prepare", "uncertain create")
+	t.Setenv("PROPAGATION", "")
+	equal(t, strings.Join(loadService(t, f.service).Writes, " "), "create")
+	t.Setenv("LOSE_RESPONSE", "waitfor-fs_1.23.4_darwin_arm64.tar.gz")
+	f.job(t, "release-prepare", "uncertain upload")
 	t.Setenv("LOSE_RESPONSE", "")
-	draft := runCmd(t, "make", "release-draft")
-	if !strings.Contains(draft, "draft ID 42 https://github.com/go-waitfor/contrib/releases/42 (19 verified assets)") {
-		t.Fatal(draft)
-	}
-	expected := append([]string{"create"}, names...)
-	writes(expected...)
-	s := loadService(t, path)
-	for _, text := range []string{"Reviewed changes", "v1.23.4", os.Getenv("APPROVED"), "waitfor-alpha", "waitfor-bravo", "waitfor-fs", "SHA-256", "--version"} {
-		if !strings.Contains(s.Record.Body, text) {
-			t.Fatal(s.Record.Body)
-		}
-	}
-	for _, name := range names {
-		if read(t, path+"."+name) != read(t, filepath.Join(os.Getenv("OUT"), name)) {
-			t.Fatalf("upload changed %s", name)
-		}
-	}
-	t.Setenv("DRAFT_ID", "42")
-	reject(t, "expected reviewed ID", "make", "release-publish", "DRAFT_ID=43")
-	for _, tc := range []struct {
-		reason string
-		change func(*service)
-	}{
-		{"digest", func(s *service) { s.Assets[18].Digest = "sha256:wrong" }},
-		{"size", func(s *service) { s.Assets[0].Size++ }},
-		{"unexpected", func(s *service) { s.Assets[18].Name = "extra" }},
-		{"duplicate asset", func(s *service) { s.Assets = append(s.Assets, s.Assets[0]) }},
-		{"starter", func(s *service) { s.Assets[1].State = "starter" }},
-		{"missing", func(s *service) { s.Assets = s.Assets[:18] }},
-		{"notes differ", func(s *service) { s.Record.Body = "changed" }},
-		{"metadata", func(s *service) { s.Record.Name = "changed" }},
-		{"multiple releases", func(s *service) { s.Duplicate = true }},
-		{"expected reviewed ID", func(s *service) { s.Record.ID++ }},
-	} {
-		bad := loadService(t, path)
-		tc.change(&bad)
-		bad.save(t, path)
-		reject(t, tc.reason, "make", "release-publish")
-		writes(expected...)
-		s.save(t, path)
-	}
-	s.Assets[0].Digest = ""
-	s.save(t, path)
-	download := path + ".checksums.txt"
-	original := read(t, download)
-	write(t, download, "corrupt download")
-	reject(t, "digest", "make", "release-publish")
-	writes(expected...)
-	write(t, download, original)
-	runCmd(t, "make", "release-draft")
-	writes(expected...)
+	partial := loadService(t, f.service)
+	equal(t, strings.Join(partial.Writes, " "), "create checksums.txt waitfor-fs_1.23.4_darwin_amd64.tar.gz waitfor-fs_1.23.4_darwin_arm64.tar.gz")
+	f.job(t, "release-publish", "missing")
+	bad := loadService(t, f.service)
+	bad.Assets[1].Digest = "sha256:wrong"
+	bad.save(t, f.service)
+	f.job(t, "release-prepare", "digest")
+	equal(t, strings.Join(loadService(t, f.service).Writes, " "), strings.Join(partial.Writes, " "))
+	partial.save(t, f.service)
+	f.verifyDraft(t, f.job(t, "release-prepare", ""))
+	ready := loadService(t, f.service)
+	equal(t, ready.Record.Target, sha)
+	t.Run("reject drift", f.rejectDrift)
+	equal(t, strings.Join(loadService(t, f.service).Writes, " "), strings.Join(ready.Writes, " "))
+
 	t.Setenv("LOSE_RESPONSE", "publish")
-	result := runCmd(t, "make", "release-publish")
-	if !strings.Contains(result, "published ID 42") || !strings.Contains(result, "19 verified assets") {
-		t.Fatal(result)
-	}
+	t.Setenv("INTERRUPT_AFTER_PUBLISH", "1")
+	f.job(t, "release-publish", "interrupted after publication")
 	t.Setenv("LOSE_RESPONSE", "")
-	runCmd(t, "make", "release-publish")
-	runCmd(t, "make", "release-draft")
-	writes(append(expected, "publish")...)
-	s = loadService(t, path)
-	if s.Record.Draft || !slices.Contains(s.Calls, "api repos/go-waitfor/contrib/releases/assets/1 -H Accept: application/octet-stream") {
-		t.Fatal("missing verified publication or fallback download")
+	t.Setenv("INTERRUPT_AFTER_PUBLISH", "")
+	published := loadService(t, f.service)
+	if published.Record.Draft {
+		t.Fatal("publication did not land")
 	}
-	reviewed := s
-	s.Record.Body = "conflict"
-	s.save(t, path)
-	reject(t, "notes differ", "make", "release-publish")
-	writes(append(expected, "publish")...)
-	reviewed.save(t, path)
-	t.Logf("lost create, upload and publish responses, then read-only retries. Recorded writes: %v", s.Writes)
+	equal(t, strings.Join(published.Writes, " "), strings.Join(ready.Writes, " ")+" publish")
+	if out := f.job(t, "release-publish", ""); !strings.Contains(out, "published ID 42") {
+		t.Fatal(out)
+	}
+	t.Run("registry", f.registryRecovery)
+	f.job(t, "release-prepare", "")
+	f.job(t, "release-publish", "")
+	equal(t, runCmd(t, "git", "ls-remote", "--tags", f.remote), tags)
+	equal(t, read(t, f.pushes), "push --atomic --no-follow-tags origin "+strings.Join(f.batch("").refs, " ")+"\n")
+	equal(t, strings.Join(loadService(t, f.service).Writes, " "), strings.Join(published.Writes, " "))
+	t.Logf("across all attempts, one push and GitHub writes %v. Completed retries performed zero release writes", published.Writes)
+}
+
+func (f rehearsal) rejectDrift(t *testing.T) {
+	original := loadService(t, f.service)
+	for _, id := range []string{"", "0", "-1", "42x", "+42"} {
+		f.job(t, "release-resolve", "DRAFT_ID", "DRAFT_ID="+id)
+	}
+	f.job(t, "release-resolve", "unexpected gh", "DRAFT_ID=43")
+	for _, tc := range []struct {
+		action, reason string
+		change         func(*service)
+	}{
+		{"release-resolve", "expected reviewed ID", func(s *service) { s.Record.ID++ }},
+		{"release-resolve", "invalid batch tag", func(s *service) { s.Record.Tag = "fs/v1.23.4" }},
+		{"release-resolve", "on main", func(s *service) { s.Record.Target = strings.Repeat("a", 40) }},
+		{"release-resolve", "annotated tag", func(s *service) { s.Record.Target = runCmd(t, "git", "rev-parse", "HEAD") }},
+		{"release-publish", "notes differ", func(s *service) { s.Record.Body = "changed" }},
+		{"release-publish", "metadata", func(s *service) { s.Record.Name = "changed" }},
+		{"release-publish", "metadata", func(s *service) { s.Record.Prerelease = true }},
+		{"release-publish", "multiple releases", func(s *service) { s.Duplicate = true }},
+		{"release-publish", "digest", func(s *service) { s.Assets[len(s.Assets)-1].Digest = "sha256:wrong" }},
+		{"release-publish", "size", func(s *service) { s.Assets[0].Size++ }},
+		{"release-publish", "unexpected", func(s *service) { s.Assets[0].Name = "../escape" }},
+		{"release-publish", "duplicate asset", func(s *service) { s.Assets = append(s.Assets, s.Assets[0]) }},
+		{"release-publish", "duplicate asset", func(s *service) { s.Assets[1].ID = s.Assets[0].ID }},
+		{"release-publish", "starter", func(s *service) { s.Assets[1].State = "starter" }},
+		{"release-publish", "missing", func(s *service) { s.Assets = s.Assets[1:] }},
+	} {
+		bad := loadService(t, f.service)
+		tc.change(&bad)
+		bad.save(t, f.service)
+		f.job(t, tc.action, tc.reason)
+		equal(t, strings.Join(loadService(t, f.service).Writes, " "), strings.Join(original.Writes, " "))
+		original.save(t, f.service)
+	}
+
+	// Replace a download without changing GitHub metadata, then substitute
+	// the matching checksum file and both metadata digests as well.
+	bad := loadService(t, f.service)
+	dir := f.service + ".assets"
+	file := filepath.Join(dir, bad.Assets[1].Name)
+	sums := filepath.Join(dir, "checksums.txt")
+	archive, manifest := read(t, file), read(t, sums)
+	write(t, file, "substitute")
+	f.job(t, "release-publish", "digest")
+	if err := os.Remove(sums); err != nil {
+		t.Fatal(err)
+	}
+	if err := checksums(dir, f.archives()); err != nil {
+		t.Fatal(err)
+	}
+	for i, path := range []string{sums, file} {
+		a := describe(bad.Assets[i].Name, []byte(read(t, path)))
+		bad.Assets[i].Size, bad.Assets[i].Digest = a.size, "sha256:"+a.digest
+	}
+	bad.save(t, f.service)
+	f.job(t, "release-publish", "annotation mismatch")
+	equal(t, strings.Join(loadService(t, f.service).Writes, " "), strings.Join(original.Writes, " "))
+	write(t, file, archive)
+	write(t, sums, manifest)
+	original.Assets[0].Digest = "" // Exercise download fallback on publication and all retries.
+	original.save(t, f.service)
 }

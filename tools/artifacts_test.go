@@ -220,7 +220,7 @@ endif
 			}
 		}
 	}
-	// Keep the retained layouts for the registry publication after the release.
+	// Keep the previews for exact layout and substitution checks.
 	images := filepath.Join(base, "local images")
 	t.Run("images", func(t *testing.T) {
 		fakeGitHub(t, base)
@@ -235,8 +235,8 @@ endif
 	equal(t, runCmd(t, "make", "-s", "release-check"), preview)
 	equal(t, runCmd(t, "git", "show-ref"), refs)
 	runCmd(t, "diff", "-r", first, second)
-	t.Run("publish", func(t *testing.T) {
-		publishFixture(t, base, first, second, images, sha, names)
+	t.Run("preview", func(t *testing.T) {
+		previewFixture(t, base, first, second, images, sha, names)
 	})
 	t.Run("corruption", func(t *testing.T) {
 		t.Chdir(second)
@@ -272,10 +272,10 @@ func ignoredSources(t *testing.T, base, sha string) {
 					t.Fatal(err)
 				}
 			}()
-			targets := []string{"release-artifacts"}
+			targets := []string{"release-artifacts", "release-prepare", "release-publish", "release-publish-images"}
 			want := "unexpected Go source " + path + ", use a fresh checkout"
 			if path == "tools/local.go" {
-				targets = append(targets, "release-plan", "release-images")
+				targets = append(targets, "release-plan", "release-images", "release-resolve")
 				want = "Unexpected Go source, use a fresh checkout:\n" + path
 			} else {
 				equal(t, runCmd(t, "make", "-s", "release-check"), preview)
