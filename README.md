@@ -7,6 +7,7 @@ Independently installable resource checks for
 | --- | --- | --- | --- | --- |
 | Filesystem | `file` | `github.com/go-waitfor/contrib/fs` | [Usage](fs/README.md) | [Apache 2.0](fs/LICENSE) |
 | HTTP | `http`, `https` | `github.com/go-waitfor/contrib/http` | [Usage](http/README.md) | [Apache 2.0](http/LICENSE) |
+| MySQL | `mysql` | `github.com/go-waitfor/contrib/mysql` | [Usage](mysql/README.md) | [Apache 2.0](mysql/LICENSE) |
 | Process | `proc` | `github.com/go-waitfor/contrib/proc` | [Usage](proc/README.md) | [Apache 2.0](proc/LICENSE) |
 
 Each integration provides a [standalone command](CLI.md) in its own Go

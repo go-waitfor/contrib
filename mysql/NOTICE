@@ -1,0 +1,7 @@
+Based on go-waitfor/waitfor-mysql (v2.0.0)
+by Tim Voronov and upstream contributors.
+https://github.com/go-waitfor/waitfor-mysql/tree/71f93f8f9d75989a559cfb31d13d3dffc8b05bca
+
+The Waitfor contrib migration changes the module path and test imports,
+adds a standalone command and regression tests, and updates documentation.
+Cleanup errors remain intentionally ignored, now explicitly for lint.
