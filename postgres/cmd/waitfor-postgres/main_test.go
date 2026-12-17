@@ -70,25 +70,18 @@ func build(t *testing.T, flags ...string) string {
 	return bin
 }
 
-func invoke(t *testing.T, bin string, code int, started func(*os.Process) error, args ...string) (string, string) {
+func invoke(t *testing.T, bin string, code int, env []string, args ...string) (string, string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	var out, msg bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &msg
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+	if env != nil {
+		cmd.Env = append(env, "GORACE=atexit_sleep_ms=0")
 	}
-	if started != nil {
-		if err := started(cmd.Process); err != nil {
-			cancel()
-			_ = cmd.Wait()
-			t.Fatal(err)
-		}
-	}
-	err := cmd.Wait()
-	if ctx.Err() != nil || cmd.ProcessState.ExitCode() != code {
+	err := cmd.Run()
+	if ctx.Err() != nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code {
 		t.Fatalf("want exit %d, got %v (stdout %d bytes, stderr %d bytes)", code, err, out.Len(), msg.Len())
 	}
 	for _, s := range []string{"secret", "private", "sensitive-user"} {
@@ -262,4 +255,37 @@ func TestIntegration(t *testing.T) {
 	if out != "" || msg != "" {
 		t.Fatal("unexpected output on success")
 	}
+}
+
+func TestExecutableEnvironment(t *testing.T) {
+	bin := build(t)
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+	target := "postgres://test:secret@" + ln.Addr().String() + "/app?application_name=private"
+	for _, key := range []string{
+		"PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", "PGREALM", "PGREQUIRESSL",
+		"PGSSLCRL", "PGREQUIREPEER", "PGKRBSRVNAME", "PGGSSLIB", "PGSYSCONFDIR", "PGLOCALEDIR",
+	} {
+		t.Run(key, func(t *testing.T) {
+			for _, args := range [][]string{{target}, {"--quiet", target}} {
+				out, msg := invoke(t, bin, 2, []string{key + "=secret"}, args...)
+				require.Empty(t, out)
+				require.Equal(t, "waitfor-postgres: unsupported PostgreSQL environment setting\n", msg)
+			}
+		})
+	}
+	for _, flag := range []string{"--help", "--version"} {
+		out, msg := invoke(t, bin, 0, []string{"PGSERVICE=secret"}, flag)
+		require.Contains(t, out, "waitfor-postgres")
+		require.NotContains(t, out, "secret")
+		require.Empty(t, msg)
+	}
+	require.NoError(t, ln.SetDeadline(time.Now().Add(50*time.Millisecond)))
+	c, err := ln.Accept()
+	if err == nil {
+		_ = c.Close()
+		t.Fatal("unexpected connection")
+	}
+	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
 }

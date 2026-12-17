@@ -64,5 +64,15 @@ Avoid putting secrets in process arguments on shared hosts. To exercise
 a disposable database, set `WAITFOR_POSTGRES_TEST_URL` to its connection
 string and run `GOWORK=off go -C postgres test -count=1 ./...`. The database
 `waitfor_missing_database` must be absent.
-Driver validation happens during the attempt. Driver failures exit 1,
-while malformed URLs and unregistered schemes exit 2.
+Driver failures during a probe exit 1. Malformed URLs, unregistered
+schemes and unsupported driver environment settings exit 2, even with
+`--quiet`. Unset the following variables before probing with lib/pq v1.10.9,
+including any set to an empty string.
+
+- `PGHOSTADDR`, `PGSERVICE`, `PGSERVICEFILE`, `PGREALM`
+- `PGREQUIRESSL`, `PGSSLCRL`, `PGREQUIREPEER`, `PGKRBSRVNAME`, `PGGSSLIB`
+- `PGSYSCONFDIR`, `PGLOCALEDIR`
+
+The probe reports these settings as permanent errors matching
+`waitfor.ErrInvalidArgument` before dialing. Supported environment settings
+still supply defaults, and explicit URL options take precedence.

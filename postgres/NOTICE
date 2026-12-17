@@ -6,3 +6,4 @@ The Waitfor contrib migration changes the module path and test imports,
 adds a standalone command and regression tests, and updates documentation.
 Cleanup errors remain intentionally ignored, now explicitly for lint.
 Contrib ties each connection to the attempt context through startup and ping.
+Contrib rejects environment settings unsupported by the pinned driver.

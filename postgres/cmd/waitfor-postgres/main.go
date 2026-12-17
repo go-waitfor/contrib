@@ -114,7 +114,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch {
 	case err == nil:
 		return 0
-	case errors.Is(err, waitfor.ErrInvalidArgument), errors.Is(err, waitfor.ErrResourceNotFound):
+	case errors.Is(err, waitfor.ErrInvalidArgument):
+		_, _ = fmt.Fprintln(stderr, "waitfor-postgres: unsupported PostgreSQL environment setting")
+		return 2
+	case errors.Is(err, waitfor.ErrResourceNotFound):
 		_, _ = fmt.Fprintln(stderr, "waitfor-postgres: invalid resource (see --help)")
 		return 2
 	case errors.Is(err, waitfor.ErrInvalidOption):

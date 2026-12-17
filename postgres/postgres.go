@@ -1,4 +1,4 @@
-// Modified from go-waitfor/waitfor-postgres v2.0.0 for cancellation and connection cleanup.
+// Modified from go-waitfor/waitfor-postgres v2.0.0 for cancellation, cleanup and driver configuration.
 
 // Package postgres checks PostgreSQL readiness with waitfor.
 package postgres
@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"time"
 
 	"github.com/go-waitfor/waitfor/v2"
@@ -46,7 +47,7 @@ func (s *Postgres) Test(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	connector, err := pq.NewConnector(s.url.String())
+	connector, err := newConnector(s.url.String())
 	if err != nil {
 		return err
 	}
@@ -56,6 +57,38 @@ func (s *Postgres) Test(ctx context.Context) error {
 		return errors.Join(ctx.Err(), err)
 	}
 	return err
+}
+
+// lib/pq v1.10.9 panics on the presence of any of these settings, even
+// when empty. Check on each attempt because the environment can change.
+func newConnector(dsn string) (_ *pq.Connector, err error) {
+	unsupported := [...]string{
+		"PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", "PGREALM", "PGREQUIRESSL",
+		"PGSSLCRL", "PGREQUIREPEER", "PGKRBSRVNAME", "PGGSSLIB", "PGSYSCONFDIR", "PGLOCALEDIR",
+	}
+	invalid := func(key string) error {
+		return waitfor.Permanent(fmt.Errorf("%w: unsupported PostgreSQL setting %s", waitfor.ErrInvalidArgument, key))
+	}
+	for _, key := range unsupported {
+		if _, present := os.LookupEnv(key); present {
+			return nil, invalid(key)
+		}
+	}
+
+	// A concurrent Setenv can race the driver's own environment snapshot.
+	// Translate only its exact parseEnviron panics, only during construction.
+	defer func() {
+		if v := recover(); v != nil {
+			for _, key := range unsupported {
+				if v == "setting "+key+" not supported" {
+					err = invalid(key)
+					return
+				}
+			}
+			panic(v)
+		}
+	}()
+	return pq.NewConnector(dsn)
 }
 
 func ping(ctx context.Context, connector *pq.Connector) error {
