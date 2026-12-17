@@ -138,9 +138,11 @@ func TestStalledConnection(t *testing.T) {
 
 func testStall(t *testing.T, stage, api, mode, driverTimeout string) {
 	ln := listen(t)
-	var options string
-	if stage != "ssl" {
-		options = "&sslmode=disable"
+	// An explicit sslmode keeps an inherited PGSSLMODE from changing
+	// whether the driver starts with an SSLRequest.
+	options := "&sslmode=disable"
+	if stage == "ssl" {
+		options = "&sslmode=require"
 	}
 	target := location(ln, options+driverTimeout)
 	resource := probe(t, target)
@@ -188,7 +190,7 @@ func testStall(t *testing.T, stage, api, mode, driverTimeout string) {
 
 func TestShorterConnectTimeout(t *testing.T) {
 	ln := listen(t)
-	resource := probe(t, location(ln, "&connect_timeout=1"))
+	resource := probe(t, location(ln, "&sslmode=require&connect_timeout=1"))
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
