@@ -188,9 +188,8 @@ func inspectLayout(t *testing.T, root, out, dir, version, sha string, docs []str
 	return summary.String()
 }
 
-func checkImages(t *testing.T, base, out, sha, version string, docs map[string][]string) {
+func checkImages(t *testing.T, base, out, sha, version string, docs map[string][]string, root string) {
 	t.Helper()
-	root := filepath.Join(t.TempDir(), "local images")
 	got := runVerified(t, base, out, sha, "", "release-images", "IMAGES="+root)
 	dirs, err := os.ReadDir(root)
 	if err != nil || len(dirs) != len(docs) {

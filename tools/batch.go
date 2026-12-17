@@ -73,10 +73,16 @@ func (r release) publishBatch(action string) error {
 		return nil
 	}
 	var id int64
-	if action == "release-publish" {
+	if action == "release-publish" || action == "release-publish-images" {
 		id, err = strconv.ParseInt(os.Getenv("DRAFT_ID"), 10, 64)
 		if err != nil || id <= 0 {
 			return errors.New("set DRAFT_ID to the reviewed numeric release ID")
+		}
+	}
+	var images string
+	if action == "release-publish-images" {
+		if images, err = imageSource(b.out, os.Getenv("IMAGES")); err != nil {
+			return err
 		}
 	}
 	if err := b.notes(os.Getenv("NOTES")); err != nil {
@@ -84,6 +90,9 @@ func (r release) publishBatch(action string) error {
 	}
 	if err := b.verifyTags(); err != nil {
 		return err
+	}
+	if action == "release-publish-images" {
+		return b.publishImages(id, images)
 	}
 	return b.reconcile(id)
 }
