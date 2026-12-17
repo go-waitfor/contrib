@@ -323,6 +323,57 @@ func exerciseRegistry(t *testing.T, base, images string, names []string) {
 		untouched(t, f)
 	})
 
+	t.Run("retained marker", func(t *testing.T) {
+		f := use(t)
+		remoteRefs := runCmd(t, "git", "ls-remote", "origin")
+		notes := read(t, os.Getenv("NOTES"))
+		// A bad final member must stop the whole batch before credential lookup.
+		const marker = "waitfor-fs/oci-layout"
+		original := read(t, filepath.Join(images, marker))
+		rejectMarker := func(t *testing.T, root, reason string) {
+			t.Helper()
+			before := filepath.Join(t.TempDir(), "rejected images")
+			runCmd(t, "cp", "-R", root, before)
+			publish(t, f, "retained layout waitfor-fs: "+reason, "IMAGES="+root)
+			untouched(t, f)
+			runCmd(t, "diff", "-r", before, root)
+		}
+		for _, tc := range []struct{ name, data string }{
+			{"second JSON value", original + "\n{}"},
+			{"trailing junk", original + "junk"},
+			{"trailing whitespace", original + " \t\n"},
+			{"compact", `{"imageLayoutVersion":"1.0.0"}`},
+			{"duplicate key", `{"imageLayoutVersion":"0.9.0","imageLayoutVersion":"1.0.0"}`},
+			{"wrong version", strings.Replace(original, "1.0.0", "1.0.1", 1)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := filepath.Join(t.TempDir(), "changed images")
+				runCmd(t, "cp", "-R", images, root)
+				write(t, filepath.Join(root, marker), tc.data)
+				rejectMarker(t, root, "oci-layout differs from release-images output")
+			})
+		}
+		root := filepath.Join(t.TempDir(), "missing marker")
+		runCmd(t, "cp", "-R", images, root)
+		file := filepath.Join(root, marker)
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		rejectMarker(t, root, "contains [blobs index.json], expected blobs, index.json and oci-layout")
+		target := filepath.Join(images, marker)
+		if err := os.Symlink(target, file); err != nil {
+			t.Fatal(err)
+		}
+		rejectMarker(t, root, "unexpected entry oci-layout")
+		link, err := os.Readlink(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		equal(t, link, target)
+		equal(t, runCmd(t, "git", "ls-remote", "origin"), remoteRefs)
+		equal(t, read(t, os.Getenv("NOTES")), notes)
+	})
+
 	t.Run("image substitution", func(t *testing.T) {
 		f := use(t)
 		root, changed, original := substitute(t, images)
