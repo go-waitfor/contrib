@@ -35,7 +35,7 @@ func (r release) plan() (batch, error) {
 		}
 	}
 	b.refs = append(b.refs, "refs/tags/"+b.tag)
-	out, err := outsideCheckout(os.Getenv("OUT"))
+	out, err := outsideCheckout("OUT", os.Getenv("OUT"))
 	if err != nil {
 		return b, err
 	}
@@ -55,6 +55,9 @@ func (r release) publishBatch(action string) error {
 	b, err := r.plan()
 	if err != nil {
 		return err
+	}
+	if action == "release-images" {
+		return b.images(os.Getenv("IMAGES"))
 	}
 	if action == "release-plan" {
 		if err := b.verifyBuild(); err != nil {

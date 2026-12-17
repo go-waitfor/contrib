@@ -171,6 +171,114 @@ interruption inspect any leftover `.waitfor-verify-*` directory before
 removing it. Stop if any proposed tag exists locally or remotely. For a
 previous attempt, use [recovery](#recovery).
 
+### Build and inspect local OCI images
+
+Public images are pending. This optional step writes a local OCI layout for
+every release member. It needs neither Docker nor registry access. Use the
+same installed Go toolchain, clean checkout, full approved SHA and retained
+batch as above. For a pre-tag rehearsal, set `APPROVED=$(git rev-parse HEAD)`
+in the clean candidate checkout. Leave `MODULE` unset.
+
+```bash
+set -euo pipefail
+OUT="$work/dist"
+IMAGES="$work/local images"
+make release-images APPROVED="$APPROVED" OUT="$OUT" IMAGES="$IMAGES"
+```
+
+Choose a fresh absolute destination under an existing writable parent,
+outside both the checkout and `OUT`. Existing paths, including symlinks,
+are refused. Budget one independent rebuild of the whole batch per
+invocation, just as for `release-plan`. After comparison, assembly copies
+the retained Linux archives without recompiling or repacking. It stages
+beside `IMAGES`, rechecks the inputs and exposes the set in one rename.
+On error, keep the inputs for inspection. After an interruption, inspect
+any leftover `.waitfor-images-*` or `.waitfor-verify-*` directories.
+
+Each `waitfor-<directory>` layout has one version reference. The reported
+index digest identifies the referenced multi-platform index. The outer
+`index.json` maps the local reference to that digest. Each platform
+manifest has one gzip layer. Its SHA-256 covers the original archive.
+The config's DiffID covers the entire uncompressed tar stream.
+
+Use Skopeo and jq to resolve both platforms and compare the original layer
+blobs before any Docker conversion. This example uses the filesystem
+command and the version from the release preview.
+
+```bash
+version=$(awk '$1=="version" {print $2}' "$work/preview")
+layout="$IMAGES/waitfor-fs"
+ref="oci:$layout:$version"
+blobs="$layout/blobs/sha256"
+(cd "$OUT" && sha256sum -c checksums.txt)
+skopeo inspect --raw "$ref" > "$work/fs-index.json"
+sha256sum "$work/fs-index.json"
+for arch in amd64 arm64; do
+  skopeo --override-os linux --override-arch "$arch" inspect --config "$ref" > "$work/$arch.json"
+  jq -e --arg arch "$arch" '.os == "linux" and .architecture == $arch' "$work/$arch.json"
+  manifest=$(jq -er --arg arch "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest' "$work/fs-index.json")
+  layer=$(jq -er '.layers[0].digest' "$blobs/${manifest#sha256:}")
+  archive="waitfor-fs_${version#v}_linux_$arch.tar.gz"
+  grep -Fx "${layer#sha256:}  $archive" "$OUT/checksums.txt"
+  cmp "$blobs/${layer#sha256:}" "$OUT/$archive"
+  diffid=$(gzip -dc "$OUT/$archive" | sha256sum | cut -d' ' -f1)
+  test "$(jq -r '.rootfs.diff_ids[0]' "$work/$arch.json")" = "sha256:$diffid"
+done
+```
+
+A matching checksum authenticates the layer only after you verify the
+signed batch tag and its checksum-file digest. The signature does not
+cover the image configuration, manifests or index. Images stay outside
+the GitHub Release asset list and `checksums.txt`.
+
+### Run or copy a local command
+
+For a Linux amd64 Docker engine, import one platform under an unused local
+name. Skopeo can convert the transport on import. Keep the OCI layout for
+the digest comparisons above. Use a readable fixture (0644) in a
+traversable directory (0755) for the default numeric user `65532:65532`.
+Bind only the directory the command needs.
+
+```bash
+image="waitfor-fs-local:$version"
+skopeo --override-os linux --override-arch amd64 copy "$ref" "docker-archive:$work/fs.tar:$image"
+docker load -i "$work/fs.tar"
+mkdir "$work/fixture"
+touch "$work/fixture/ready"
+chmod 0755 "$work/fixture"
+chmod 0644 "$work/fixture/ready"
+opts=(--platform linux/amd64 --pull=never --network none --read-only
+      --mount "type=bind,src=$work/fixture,dst=/fixture,readonly")
+docker run --rm "${opts[@]}" "$image" --version
+docker run --rm "${opts[@]}" "$image" --help
+docker run --rm "${opts[@]}" "$image" --attempts 1 /fixture/ready
+```
+
+The executable is PID 1 with working directory `/` and no default arguments.
+A missing path with `--attempts 1` exits 1. No operand exits 2. To check
+cancellation, send SIGTERM while a wait is active and confirm exit 1 and
+the cancellation diagnostic.
+
+```bash
+cid=$(docker run -d "${opts[@]}" "$image" --timeout 1m /fixture/missing)
+sleep 1
+docker kill --signal TERM "$cid"
+test "$(docker wait "$cid")" = 1
+docker logs "$cid"
+docker rm "$cid"
+```
+
+To copy the command into an application, use a builder that sees the
+imported local image and match its platform and version. Add these lines
+to the application stage for v1.0.0. Keep the module license and copy
+each applicable root `NOTICE` or `NOTICES` file, including files with
+extensions, into the same dedicated attribution directory.
+
+```dockerfile
+COPY --from=waitfor-fs-local:v1.0.0 /waitfor-fs /usr/local/bin/waitfor-fs
+COPY --from=waitfor-fs-local:v1.0.0 /LICENSE /usr/share/doc/waitfor-fs/LICENSE
+```
+
 ## Sign and push all tags together
 
 Sign the module tags and then the separate batch tag. Use exactly the one
