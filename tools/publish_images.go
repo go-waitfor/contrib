@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -116,6 +115,12 @@ func exactEntries(dir string, want []string, dirs bool) error {
 	return nil
 }
 
+// Match go-containerregistry's layout.Write output, including indentation
+// and the absence of a trailing newline. inspectLayout checks fresh output.
+const layoutMarker = `{
+    "imageLayoutVersion": "1.0.0"
+}`
+
 func checkLayout(path string, img memberImage) error {
 	// One blobs directory and two regular files, each of the exact type.
 	entries, err := os.ReadDir(path)
@@ -140,13 +145,8 @@ func checkLayout(path string, img memberImage) error {
 	if err != nil {
 		return err
 	}
-	var marker struct {
-		Version string `json:"imageLayoutVersion"`
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&marker); err != nil || marker.Version != "1.0.0" {
-		return fmt.Errorf("oci-layout must declare imageLayoutVersion 1.0.0: %v", err)
+	if string(data) != layoutMarker {
+		return errors.New("oci-layout differs from release-images output")
 	}
 	data, err = os.ReadFile(filepath.Join(path, "index.json"))
 	if err != nil {

@@ -122,8 +122,12 @@ func inspectLayout(t *testing.T, root, out, dir, version, sha string, docs []str
 		}
 		return file
 	}
+	marker := read(t, filepath.Join(path, "oci-layout"))
+	if marker != layoutMarker {
+		t.Fatalf("%s/oci-layout: writer produced %q, expected %q", name, marker, layoutMarker)
+	}
 	var layout oci.ImageLayout
-	decode([]byte(read(t, filepath.Join(path, "oci-layout"))), &layout)
+	decode([]byte(marker), &layout)
 	equal(t, layout.Version, "1.0.0")
 	var outer, index oci.Index
 	decode([]byte(read(t, filepath.Join(path, "index.json"))), &outer)
