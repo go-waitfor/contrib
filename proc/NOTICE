@@ -1,0 +1,6 @@
+Based on go-waitfor/waitfor-proc (v2.0.0)
+by Tim Voronov and upstream contributors.
+https://github.com/go-waitfor/waitfor-proc/tree/cf992c7ce7e0909ce17fbbee49d85e850985e177
+
+The Waitfor contrib migration changes the module path and test imports,
+adds a standalone command and regression tests, and updates documentation.
