@@ -173,8 +173,9 @@ previous attempt, use [recovery](#recovery).
 
 ### Build and inspect local OCI images
 
-Public images are pending. This optional step writes a local OCI layout for
-every release member. It needs neither Docker nor registry access. Use the
+This optional step writes a local OCI layout for every release member.
+[Publication](#publish-container-images) later pushes exactly these files.
+It needs neither Docker nor registry access. Use the
 same installed Go toolchain, clean checkout, full approved SHA and retained
 batch as above. For a pre-tag rehearsal, set `APPROVED=$(git rev-parse HEAD)`
 in the clean candidate checkout. Leave `MODULE` unset.
@@ -342,6 +343,116 @@ Record the published URL and verified count. Check the
 [single-archive download](README.md#install-one-command-without-go) with the
 published tag and version.
 
+## Publish container images
+
+Images are a separate destination. Push them only after `release-publish`
+has reported the published release. GitHub publication never depends on
+registry availability, and this step never writes to GitHub or to local
+files. Invoke it alone, in the same shell and checkout, with the same files
+and reviewed ID. `IMAGES` must be the directory that `release-images` wrote
+for this `APPROVED` and `OUT`. Never rebuild or regenerate it for
+publication: the publisher derives every expected byte from the signed
+archives and refuses any other layout.
+
+Each member gets exactly one reference,
+`ghcr.io/go-waitfor/waitfor-<directory>:<version>`. No `latest`, moving alias
+or architecture tag is written. The namespace is fixed in the tool, with no
+override.
+
+Credentials come from the standard Docker configuration
+(`$DOCKER_CONFIG/config.json`, by default `~/.docker/config.json`). Configure
+a credential helper for `ghcr.io` beforehand. Use a classic personal access
+token with the `write:packages` scope only. GitHub Packages accepts only
+classic tokens, and GitHub's form also selects `repo` with `write:packages`,
+so follow the Container registry guide to avoid that broader scope.
+Authorize the token for SSO if the organization requires it. The publisher
+asks the helper only for `get ghcr.io`. It never logs in, stores, erases or
+prints credentials. Without a credential it stops before any registry request.
+
+```bash
+: "${DRAFT_ID:?set the reviewed release ID}" "${IMAGES:?set the retained release-images path}"
+make release-publish-images APPROVED="$APPROVED" OUT="$OUT" IMAGES="$IMAGES" NOTES="$NOTES" DRAFT_ID="$DRAFT_ID" | tee "$work/images"
+```
+
+Before any registry request, the publisher repeats the publication checks
+read-only: clean checkout at `APPROVED`, the whole `stable-v1` set, signed
+local and remote tags, the retained batch and notes, and the published
+release with this ID and every asset. A draft, an unrecognized ID or an
+incomplete release stops it. It never repairs GitHub. Every retained layout
+file must then equal the bytes derived from the signed archives.
+
+Next it reads every tag before writing anything. A tag that already holds
+the expected index, with a complete and identical graph, stays untouched.
+Only a structured `404` (`MANIFEST_UNKNOWN` or `NAME_UNKNOWN`) counts as
+absent. Different content, a malformed or incomplete graph, denied access,
+rate limits, server errors, bare `404` responses and network failures stop
+the whole set before the first write. Absent members are then published in
+sorted order: layers, configurations and platform manifests, then the index
+by digest. After a read-back of that graph, the tag is rechecked, assigned
+once and read back. A final pass verifies every reference and both platform
+graphs. Progress goes to standard error. Only success prints the summary:
+
+```text
+ghcr.io/go-waitfor/waitfor-fs:v1.0.0@sha256:<index> published
+  linux/amd64 sha256:<manifest>
+  linux/arm64 sha256:<manifest>
+```
+
+`present` marks a tag that already held the exact index. Compare every index
+and manifest digest with the local layouts before you record them.
+
+### Check package ownership and visibility
+
+The first push to each repository creates a package in the `go-waitfor`
+organization. New packages are private. The pushing maintainer and
+organization owners get admin access. Command-line pushes are not linked to
+a repository by default. Each platform configuration carries the
+`org.opencontainers.image.source` label for this repository. A package
+inherits repository access only if the link exists before its first push.
+After the first publication, open each package's settings and check the
+owner, the repository source (`go-waitfor/contrib`; connect it there if it is
+missing), access and visibility.
+
+A successful summary confirms authenticated registry state only. Anonymous
+pulls work only for public packages, and a public package cannot be made
+private again. Making packages public is a separate maintainer decision.
+Until then, public image availability is pending and nothing should
+advertise the images. Afterwards, check an anonymous pull by digest, without
+any credentials:
+
+```bash
+index=$(awk '/waitfor-fs:/ {split($1, ref, "@"); print ref[2]}' "$work/images")
+skopeo inspect --no-creds --raw "docker://ghcr.io/go-waitfor/waitfor-fs@$index" | sha256sum
+```
+
+Consumers should pin the index digest. Registry tags stay mutable for anyone
+with write access. Only the digest identifies the reviewed bytes.
+
+```dockerfile
+COPY --from=ghcr.io/go-waitfor/waitfor-fs:v1.0.0@sha256:<index> /waitfor-fs /usr/local/bin/waitfor-fs
+```
+
+### Limitations
+
+- Use one maintainer at a time. The tag recheck before each assignment
+  narrows a race with another writer but cannot exclude one. Registries
+  offer no conditional tag write.
+- There is no atomicity across repositories and no rollback. When a run
+  stops, verified references stay in place and a rerun finishes the rest.
+- No request is retried automatically. A transient failure stops the run.
+- The fixture models GHCR's token flow and structured `404` responses on
+  loopback. Live GHCR responses for packages that do not exist yet are
+  unverified. If the first live run stops on a denied or inconclusive
+  response for a missing package, it has written nothing. Investigate
+  instead of working around the check.
+- GHCR limits each layer to 10 GB and each upload to 10 minutes.
+
+See GitHub's guides to the
+[Container registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry),
+[package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
+and [repository links](https://docs.github.com/en/packages/learn-github-packages/connecting-a-repository-to-a-package),
+and the [OCI Distribution Specification](https://github.com/opencontainers/distribution-spec/blob/main/spec.md).
+
 ## Recovery
 
 The Git push is atomic. GitHub draft creation, individual uploads and
@@ -365,6 +476,14 @@ successful write. Keep the original files and inspect remote state first.
 - **Uncertain publication.** Inspect the same ID and rerun `release-publish`
   with the reviewed ID. An identical published batch is a read-only success.
   Missing digests require downloading and hashing the remote bytes.
+- **Uncertain image publication.** Rerun `release-publish-images` with
+  identical inputs. Matching tags are verified and left untouched. Missing
+  members are finished. A completed set performs zero registry writes and
+  reports `present`. After a lost reply the publisher reads the target back.
+  The exact expected state continues the run. Anything else stops with
+  "Rerun with the same inputs". Blobs or manifests left by an interrupted
+  run are reused. Never delete or move a registry tag or push a rebuilt
+  image. A conflicting tag needs maintainer review and a new patch version.
 - **Conflict.** Stop for maintainer review on ambiguous records, unexpected
   IDs, notes, incomplete uploads, sizes, digests or other mismatches.
   Never create a second release, delete or replace assets, or overwrite notes

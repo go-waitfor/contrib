@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func publishFixture(t *testing.T, base, out, other, sha string, names []string) {
+func publishFixture(t *testing.T, base, out, other, images, sha string, names []string) {
 	t.Helper()
 	path := fakeGitHub(t, base)
 	notes := filepath.Join(base, "notes.md")
@@ -130,6 +130,9 @@ func publishFixture(t *testing.T, base, out, other, sha string, names []string) 
 		return
 	}
 	exerciseGitHub(t, path, names)
+	t.Run("registry", func(t *testing.T) {
+		exerciseRegistry(t, base, images, names)
+	})
 	equal(t, read(t, builds), previous)
 	runCmd(t, "diff", "-r", out, other)
 	equal(t, runCmd(t, "git", "status", "--porcelain"), "")
@@ -217,9 +220,11 @@ func exerciseGitHub(t *testing.T, path string, names []string) {
 	if s.Record.Draft || !slices.Contains(s.Calls, "api repos/go-waitfor/contrib/releases/assets/1 -H Accept: application/octet-stream") {
 		t.Fatal("missing verified publication or fallback download")
 	}
+	reviewed := s
 	s.Record.Body = "conflict"
 	s.save(t, path)
 	reject(t, "notes differ", "make", "release-publish")
 	writes(append(expected, "publish")...)
+	reviewed.save(t, path)
 	t.Logf("lost create, upload and publish responses, then read-only retries. Recorded writes: %v", s.Writes)
 }

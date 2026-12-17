@@ -15,9 +15,15 @@ $(error invoke release-publish separately after reviewing the draft ID)
 endif
 endif
 
-.PHONY: modules workspace check test-foundation release-check release-artifacts release-plan release-images release-draft release-publish install-tools
+ifneq ($(filter release-publish-images,$(MAKECMDGOALS)),)
+ifneq ($(MAKECMDGOALS),release-publish-images)
+$(error invoke release-publish-images separately after the GitHub Release is published)
+endif
+endif
 
-modules workspace release-check release-draft release-publish:
+.PHONY: modules workspace check test-foundation release-check release-artifacts release-plan release-images release-draft release-publish release-publish-images install-tools
+
+modules workspace release-check release-draft release-publish release-publish-images:
 	@$(repo) $@
 
 release-artifacts release-plan release-images:
@@ -25,7 +31,7 @@ release-artifacts release-plan release-images:
 
 # Check the tooling before go run can compile an extra source, even an ignored one.
 .PHONY: release-tools
-release-check release-artifacts release-plan release-images release-draft release-publish: release-tools
+release-check release-artifacts release-plan release-images release-draft release-publish release-publish-images: release-tools
 release-tools:
 	@set -eu; extra=$$(git ls-files --others -- 'tools/*.go'); \
 	if [ -n "$$extra" ]; then \

@@ -48,6 +48,10 @@ func TestMain(m *testing.M) {
 		}
 		return
 	}
+	if filepath.Base(os.Args[0]) == "docker-credential-waitfor-fixture" {
+		credentialHelper()
+		return
+	}
 	os.Exit(m.Run())
 }
 

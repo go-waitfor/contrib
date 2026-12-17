@@ -90,41 +90,16 @@ func (b batch) assembleImages(path, dest string) (err error) {
 }
 
 func (b batch) writeImage(stage, dir string, assets map[string]asset, summary *strings.Builder) error {
+	archives, err := b.linuxArchives(dir, assets)
+	if err != nil {
+		return err
+	}
+	index, err := b.imageIndex(dir, archives)
+	if err != nil {
+		return err
+	}
 	name := filepath.Base(commandPath(dir))
-	labels := map[string]string{
-		ocispec.AnnotationSource:   "https://github.com/" + repository,
-		ocispec.AnnotationRevision: b.sha,
-		ocispec.AnnotationVersion:  b.version,
-	}
-	var platforms []mutate.IndexAddendum
-	var layers []asset
-	for _, t := range targets {
-		if t.os != "linux" {
-			continue
-		}
-		archive, _ := t.names(dir, b.version)
-		a, ok := assets[archive]
-		if !ok {
-			return fmt.Errorf("missing verified archive %s", archive)
-		}
-		img, err := b.platformImage(a, t, name, labels)
-		if err != nil {
-			return fmt.Errorf("%s: %w", archive, err)
-		}
-		platforms = append(platforms, mutate.IndexAddendum{
-			Add:        img,
-			Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: t.os, Architecture: t.arch}},
-		})
-		layers = append(layers, a)
-	}
-
-	index := mutate.AppendManifests(empty.Index, platforms...)
-	// Only the outer layout descriptor carries the local reference.
-	ref := mutate.IndexAddendum{
-		Add:        index,
-		Descriptor: v1.Descriptor{Annotations: map[string]string{ocispec.AnnotationRefName: b.version}},
-	}
-	p, err := layout.Write(filepath.Join(stage, name), mutate.AppendManifests(empty.Index, ref))
+	p, err := layout.Write(filepath.Join(stage, name), referenceIndex(index, b.version))
 	if err != nil {
 		return err
 	}
@@ -137,8 +112,9 @@ func (b batch) writeImage(stage, dir string, assets map[string]asset, summary *s
 		return err
 	}
 	fmt.Fprintf(summary, "%s %s index %s\n", name, b.version, digest)
-	for i, m := range manifests.Manifests {
-		a := layers[i]
+	for _, m := range manifests.Manifests {
+		archive, _ := (target{m.Platform.OS, m.Platform.Architecture}).names(dir, b.version)
+		a := assets[archive]
 		hash := v1.Hash{Algorithm: "sha256", Hex: a.digest}
 		data, err := p.Bytes(hash)
 		if err != nil {
@@ -152,16 +128,73 @@ func (b batch) writeImage(stage, dir string, assets map[string]asset, summary *s
 	return nil
 }
 
-func (b batch) platformImage(a asset, t target, name string, labels map[string]string) (v1.Image, error) {
+// Read each Linux archive once and keep only bytes that match the verified batch.
+func (b batch) linuxArchives(dir string, assets map[string]asset) (map[target][]byte, error) {
+	archives := make(map[target][]byte)
+	for _, t := range targets {
+		if t.os != "linux" {
+			continue
+		}
+		name, _ := t.names(dir, b.version)
+		a, ok := assets[name]
+		if !ok {
+			return nil, fmt.Errorf("missing verified archive %s", name)
+		}
+		data, err := os.ReadFile(filepath.Join(b.out, name))
+		if err != nil {
+			return nil, err
+		}
+		if describe(name, data) != a {
+			return nil, fmt.Errorf("%s: archive changed since verification", name)
+		}
+		archives[t] = data
+	}
+	return archives, nil
+}
+
+// imageIndex is the only definition of a member's image. Both the local
+// layout and the registry publisher derive the same bytes from the verified
+// archives, approved revision, version and command name.
+func (b batch) imageIndex(dir string, archives map[target][]byte) (v1.ImageIndex, error) {
+	name := filepath.Base(commandPath(dir))
+	labels := map[string]string{
+		ocispec.AnnotationSource:   "https://github.com/" + repository,
+		ocispec.AnnotationRevision: b.sha,
+		ocispec.AnnotationVersion:  b.version,
+	}
+	var platforms []mutate.IndexAddendum
+	for _, t := range targets {
+		if t.os != "linux" {
+			continue
+		}
+		data, ok := archives[t]
+		if !ok {
+			return nil, fmt.Errorf("missing %s/%s archive", t.os, t.arch)
+		}
+		img, err := platformImage(data, t, name, labels)
+		if err != nil {
+			archive, _ := t.names(dir, b.version)
+			return nil, fmt.Errorf("%s: %w", archive, err)
+		}
+		platforms = append(platforms, mutate.IndexAddendum{
+			Add:        img,
+			Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: t.os, Architecture: t.arch}},
+		})
+	}
+	return mutate.AppendManifests(empty.Index, platforms...), nil
+}
+
+// Only the outer layout descriptor carries the local reference.
+func referenceIndex(index v1.ImageIndex, version string) v1.ImageIndex {
+	return mutate.AppendManifests(empty.Index, mutate.IndexAddendum{
+		Add:        index,
+		Descriptor: v1.Descriptor{Annotations: map[string]string{ocispec.AnnotationRefName: version}},
+	})
+}
+
+func platformImage(data []byte, t target, name string, labels map[string]string) (v1.Image, error) {
 	// The library opens the layer multiple times for the digest, DiffID and
 	// layout. Give it the same checked bytes on every pass, never a live path.
-	data, err := os.ReadFile(filepath.Join(b.out, a.name))
-	if err != nil {
-		return nil, err
-	}
-	if describe(a.name, data) != a {
-		return nil, errors.New("archive changed since verification")
-	}
 	layer, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader(data)), nil
 	}, tarball.WithMediaType(types.OCILayer))

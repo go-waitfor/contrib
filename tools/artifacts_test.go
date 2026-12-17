@@ -134,7 +134,7 @@ endif
 		out := filepath.Join(base, "single")
 		runCmd(t, "make", "release-artifacts", "OUT="+out)
 		fakeGitHub(t, base)
-		checkImages(t, base, out, sha, "v1.0.0", map[string][]string{"fs": {"LICENSE"}})
+		checkImages(t, base, out, sha, "v1.0.0", map[string][]string{"fs": {"LICENSE"}}, filepath.Join(t.TempDir(), "local images"))
 	})
 	for _, dir := range []string{"alpha", "bravo"} {
 		addModule(t, dir, "")
@@ -220,6 +220,8 @@ endif
 			}
 		}
 	}
+	// Keep the retained layouts for the registry publication after the release.
+	images := filepath.Join(base, "local images")
 	t.Run("images", func(t *testing.T) {
 		fakeGitHub(t, base)
 		imageFailures(t, base, first, sha)
@@ -228,13 +230,13 @@ endif
 		t.Setenv("GOARCH", "arm64")
 		t.Setenv("GOAMD64", "v3")
 		t.Setenv("GOARM64", "v8.2")
-		checkImages(t, base, first, sha, version, attributionFiles)
+		checkImages(t, base, first, sha, version, attributionFiles, images)
 	})
 	equal(t, runCmd(t, "make", "-s", "release-check"), preview)
 	equal(t, runCmd(t, "git", "show-ref"), refs)
 	runCmd(t, "diff", "-r", first, second)
 	t.Run("publish", func(t *testing.T) {
-		publishFixture(t, base, first, second, sha, names)
+		publishFixture(t, base, first, second, images, sha, names)
 	})
 	t.Run("corruption", func(t *testing.T) {
 		t.Chdir(second)
