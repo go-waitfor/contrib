@@ -143,6 +143,9 @@ func TestExecutable(t *testing.T) {
 			t.Error("expected usage diagnostic")
 		}
 	}
+	if runtime.GOOS == "windows" {
+		check(2, "waitfor-proc: expected an executable name without a path (see --help)\n", `wf\worker`)
+	}
 	current, err := ps.FindProcess(os.Getpid())
 	if err != nil || current == nil {
 		t.Fatalf("find test process: %v", err)
@@ -154,6 +157,42 @@ func TestExecutable(t *testing.T) {
 	check(1, "", "--quiet", "--attempts=1", missing)
 	check(1, "waitfor-proc: timed out\n", "--timeout=50ms", missing)
 	if runtime.GOOS == "linux" {
+		t.Run("backslash", func(t *testing.T) {
+			const name = `wf\worker`
+			// Keep a test-owned executable alive under its literal name.
+			path := filepath.Join(filepath.Dir(bin), name)
+			if err := os.Link(bin, path); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			child := exec.CommandContext(ctx, path, missing)
+			defer cancel()
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { cancel(); _ = child.Wait() }()
+			process, err := ps.FindProcess(child.Process.Pid)
+			if err != nil || process == nil {
+				t.Fatalf("find child: %v", err)
+			}
+			if got := process.Executable(); got != name {
+				t.Fatalf("OS reported %q, want %q", got, name)
+			}
+			for _, tc := range []struct {
+				name string
+				code int
+				msg  string
+			}{
+				{name, 0, ""},
+				{name + "x", 1, "waitfor-proc: resource unavailable\n"},
+				{"wf/worker", 2, "waitfor-proc: expected an executable name without a path (see --help)\n"},
+			} {
+				out, msg := invoke(t, bin, tc.code, nil, "--attempts=1", "--", tc.name)
+				if out != "" || msg != tc.msg {
+					t.Errorf("unexpected output for %q: %q, %q", tc.name, out, msg)
+				}
+			}
+		})
 		// Launch the probe itself under a name containing URL delimiters.
 		const literal = "-a b@#?%"
 		alias := filepath.Join(filepath.Dir(bin), literal)

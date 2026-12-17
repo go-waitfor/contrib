@@ -4,3 +4,4 @@ https://github.com/go-waitfor/waitfor-proc/tree/cf992c7ce7e0909ce17fbbee49d85e85
 
 The Waitfor contrib migration changes the module path and test imports,
 adds a standalone command and regression tests, and updates documentation.
+The command uses native path separators when validating executable names.

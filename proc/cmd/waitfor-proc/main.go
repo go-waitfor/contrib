@@ -77,8 +77,10 @@ func parse(args []string, stdout io.Writer) (config, error) {
 		return c, errors.New("expected one nonempty executable name")
 	}
 	name := flags.Arg(0)
-	if strings.ContainsAny(name, "/\\") {
-		return c, errors.New("expected an executable name without a path")
+	for i := 0; i < len(name); i++ {
+		if os.IsPathSeparator(name[i]) {
+			return c, errors.New("expected an executable name without a path")
+		}
 	}
 	// Use a path internally so delimiters and spaces survive parsing.
 	c.location = (&url.URL{Scheme: proc.Scheme, Path: "/" + name}).String()

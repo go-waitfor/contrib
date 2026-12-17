@@ -54,7 +54,9 @@ go install github.com/go-waitfor/contrib/proc/cmd/waitfor-proc@v1.0.0
 ```
 
 Pass one executable name after the [common flags](../CLI.md). Use `waitfor-proc -- -worker`
-for a leading dash. The command treats the name literally. The Go probe
+for a leading dash. Paths are invalid. A backslash is literal on Unix, so
+`waitfor-proc 'wf\worker'` checks that exact name. Windows rejects both
+`/` and `\` as path separators. The Go probe
 compares the URL host with the executable name from go-ps, case sensitively.
 Linux typically reports only the first 15 bytes. Include `.exe` where
 Windows reports it. A container sees processes in its PID namespace
