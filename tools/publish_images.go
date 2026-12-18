@@ -14,47 +14,22 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 )
 
-// imageSource names the retained release-images output, never a new path.
-func imageSource(out, path string) (string, error) {
-	src, err := outsideCheckout("IMAGES", path)
-	if err != nil {
-		return "", err
-	}
-	info, err := os.Lstat(src)
-	if err != nil || !info.IsDir() {
-		return "", fmt.Errorf("IMAGES must be the existing release-images directory, not a symlink: %s", src)
-	}
-	for _, pair := range [][2]string{{out, src}, {src, out}} {
-		rel, err := filepath.Rel(pair[0], pair[1])
-		if err != nil {
-			return "", err
-		}
-		if filepath.IsLocal(rel) {
-			return "", errors.New("IMAGES and OUT must be separate directories")
-		}
-	}
-	return src, nil
-}
-
-// publishImages pushes the retained layouts only after the reviewed GitHub
-// Release is published and complete. It never writes to GitHub or locally.
-func (b batch) publishImages(id int64, images string) error {
+// Construct the graph in memory from the published archives. A local
+// release-images preview is never an input to registry publication.
+func (b batch) publishImages(id int64) error {
 	r, err := b.complete(id)
 	if err != nil {
 		return fmt.Errorf("images require the complete reviewed GitHub Release %d: %w", id, err)
 	}
 	if r.Draft {
-		return fmt.Errorf("release %d is still a draft, publish and verify it with release-publish first", id)
+		return fmt.Errorf("release %d is still a draft, publish and verify it first", id)
 	}
-	if err := b.checkSources("tools"); err != nil {
-		return err
-	}
-	want, err := b.retainedImages(images)
+	want, err := b.expectedImages()
 	if err != nil {
 		return err
 	}
 	// From here on only the verified in-memory bytes are used.
-	if err := b.revalidate(); err != nil {
+	if err := b.verifyInputs(); err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -62,19 +37,10 @@ func (b batch) publishImages(id int64, images string) error {
 	return productionRegistry(os.Stderr).reconcile(ctx, want, os.Stdout)
 }
 
-// retainedImages derives each expected image from the signed archives and
-// requires the retained layout to hold exactly those bytes and nothing else.
-func (b batch) retainedImages(root string) ([]memberImage, error) {
+func (b batch) expectedImages() ([]memberImage, error) {
 	assets := make(map[string]asset, len(b.assets))
 	for _, a := range b.assets {
 		assets[a.name] = a
-	}
-	var want []string
-	for _, dir := range b.dirs {
-		want = append(want, "waitfor-"+dir)
-	}
-	if err := exactEntries(root, want, true); err != nil {
-		return nil, fmt.Errorf("IMAGES must hold one layout per release member: %w", err)
 	}
 	var images []memberImage
 	for _, dir := range b.dirs {
@@ -86,12 +52,34 @@ func (b batch) retainedImages(root string) ([]memberImage, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", dir, err)
 		}
-		if err := checkLayout(filepath.Join(root, "waitfor-"+dir), img); err != nil {
-			return nil, fmt.Errorf("retained layout waitfor-%s: %w", dir, err)
-		}
 		images = append(images, img)
 	}
 	return images, nil
+}
+
+// Validate local previews against the same exact graphs used for publishing.
+func (b batch) checkLayouts(root string) error {
+	info, err := os.Lstat(root)
+	if err != nil || !info.IsDir() {
+		return fmt.Errorf("expected a regular layout directory at %s", root)
+	}
+	var want []string
+	for _, dir := range b.dirs {
+		want = append(want, "waitfor-"+dir)
+	}
+	if err := exactEntries(root, want, true); err != nil {
+		return fmt.Errorf("IMAGES must hold one layout per release member: %w", err)
+	}
+	images, err := b.expectedImages()
+	if err != nil {
+		return err
+	}
+	for _, img := range images {
+		if err := checkLayout(filepath.Join(root, "waitfor-"+img.dir), img); err != nil {
+			return fmt.Errorf("retained layout waitfor-%s: %w", img.dir, err)
+		}
+	}
+	return nil
 }
 
 // exactEntries compares a directory listing with sorted names of the expected type.
@@ -158,7 +146,7 @@ func checkLayout(path string, img memberImage) error {
 			d := m.Manifests[0]
 			observed = fmt.Sprintf("index %s for %q", d.Digest, d.Annotations["org.opencontainers.image.ref.name"])
 		}
-		return fmt.Errorf("references %s, expected index %s for %q derived from the signed archives",
+		return fmt.Errorf("references %s, expected index %s for %q derived from the verified archives",
 			observed, img.index.digest, img.tag.TagStr())
 	}
 	blobs := map[string]blob{img.index.digest.Hex: img.index}

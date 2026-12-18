@@ -26,6 +26,9 @@ type service struct {
 func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == "gh" {
 		log.SetFlags(0)
+		if slices.Equal(os.Args[1:], []string{"auth", "setup-git", "--hostname", "github.com"}) {
+			return // The disposable origin accepts only local file transport.
+		}
 		path := os.Getenv("FAKE_GH")
 		var s service
 		must := func(err error) {
@@ -39,6 +42,9 @@ func TestMain(m *testing.M) {
 		input, err := io.ReadAll(os.Stdin)
 		must(err)
 		before := len(s.Writes)
+		if os.Getenv("INTERRUPT_AFTER_PUBLISH") != "" && before > 0 && s.Writes[before-1] == "publish" {
+			log.Fatal("interrupted after publication")
+		}
 		s.call(path, os.Args[1:], input)
 		data, err := json.Marshal(s)
 		must(err)
@@ -46,10 +52,6 @@ func TestMain(m *testing.M) {
 		if len(s.Writes) > before && os.Getenv("LOSE_RESPONSE") == s.Writes[before] {
 			log.Fatal("simulated lost response")
 		}
-		return
-	}
-	if filepath.Base(os.Args[0]) == "docker-credential-waitfor-fixture" {
-		credentialHelper()
 		return
 	}
 	os.Exit(m.Run())
@@ -71,7 +73,8 @@ func (s *service) call(path string, args []string, data []byte) {
 	}
 	switch {
 	case args[0] == "release":
-		if !slices.Equal(args, []string{"release", "create", "contrib-v1.23.4", "--repo", "github.com/go-waitfor/contrib", "--draft", "--verify-tag", "--target", os.Getenv("APPROVED"), "--title", "Waitfor Contrib v1.23.4", "--notes-file", "-"}) || s.Record.ID != 0 {
+		version := os.Getenv("RELEASE_VERSION")
+		if !slices.Equal(args, []string{"release", "create", "contrib-" + version, "--repo", "github.com/go-waitfor/contrib", "--draft", "--verify-tag", "--target", os.Getenv("GITHUB_SHA"), "--title", "Waitfor Contrib " + version, "--notes-file", "-"}) || s.Record.ID != 0 {
 			log.Fatal(request)
 		}
 		writeCall("create")
@@ -97,19 +100,35 @@ func (s *service) call(path string, args []string, data []byte) {
 			log.Fatal(request)
 		}
 		writeCall(name)
-		if err := os.WriteFile(path+"."+name, data, 0600); err != nil {
+		file := filepath.Join(path+".assets", name)
+		if _, err := os.Lstat(file); !os.IsNotExist(err) {
+			log.Fatal("duplicate upload: ", name)
+		}
+		if err := os.WriteFile(file, data, 0600); err != nil {
 			log.Fatal(err)
 		}
 		s.Assets = append(s.Assets, githubAsset{ID: int64(len(s.Assets) + 1), Name: name, State: "uploaded", Size: int64(len(data)), Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(data))})
-	case request == "api "+root+"/assets/1 -H Accept: application/octet-stream":
-		data, err := os.ReadFile(path + ".checksums.txt")
-		if err != nil {
-			log.Fatal(err)
+	case strings.HasPrefix(request, "api "+root+"/assets/"):
+		for _, a := range s.Assets {
+			if request == fmt.Sprintf("api %s/assets/%d -H Accept: application/octet-stream", root, a.ID) {
+				if filepath.Base(a.Name) != a.Name {
+					log.Fatal(request)
+				}
+				data, err := os.ReadFile(filepath.Join(path+".assets", a.Name))
+				if err != nil {
+					log.Fatal(err)
+				}
+				if _, err := os.Stdout.Write(data); err != nil {
+					log.Fatal(err)
+				}
+				return
+			}
 		}
-		if _, err := os.Stdout.Write(data); err != nil {
-			log.Fatal(err)
-		}
+		log.Fatal(request)
 	case request == "api "+record+" -X PATCH -F draft=false":
+		if !s.Record.Draft {
+			log.Fatal("duplicate publication")
+		}
 		writeCall("publish")
 		s.Record.Draft = false
 	default:
@@ -121,6 +140,9 @@ func fakeGitHub(t *testing.T, base string) string {
 	t.Helper()
 	path := filepath.Join(base, "service")
 	write(t, path, "{}")
+	if err := os.MkdirAll(path+".assets", 0700); err != nil {
+		t.Fatal(err)
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +154,7 @@ func fakeGitHub(t *testing.T, base string) string {
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("FAKE_GH", path)
-	for _, key := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "LOSE_RESPONSE", "DRAFT_ID"} {
+	for _, key := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "LOSE_RESPONSE", "INTERRUPT_AFTER_PUBLISH", "DRAFT_ID"} {
 		t.Setenv(key, "")
 	}
 	t.Setenv("GH_CONFIG_DIR", base)

@@ -34,6 +34,10 @@ func main() {
 }
 
 func run(action string) error {
+	if action == "release-resolve" {
+		// The dispatch checkout may already describe the next version.
+		return resolveRelease()
+	}
 	dirs, err := discover()
 	if err != nil {
 		return err
@@ -44,7 +48,7 @@ func run(action string) error {
 	switch action {
 	case "workspace":
 		return workspace(dirs)
-	case "check", "release-check", "release-artifacts", "release-plan", "release-images", "release-draft", "release-publish", "release-publish-images":
+	case "check", "release-check", "release-artifacts", "release-plan", "release-images", "release-prepare", "release-publish", "release-publish-images":
 		if action != "check" && action != "release-check" && os.Getenv("MODULE") != "" {
 			return fmt.Errorf("%s requires the entire set, unset MODULE", action)
 		}
@@ -63,8 +67,10 @@ func run(action string) error {
 				return nil
 			case "release-artifacts":
 				return r.artifacts(os.Getenv("OUT"))
+			case "release-plan", "release-images":
+				return r.previewBatch(action)
 			default:
-				return r.publishBatch(action)
+				return r.workflow(action)
 			}
 		}
 		if name := os.Getenv("MODULE"); name != "" {
@@ -223,7 +229,7 @@ func validate(dirs []string) (string, error) {
 		return "", errors.New("versions.yaml must contain only stable-v1 and exclude only tools")
 	}
 	v := set.Version
-	if semver.Major(v) != "v1" || semver.Canonical(v) != v || semver.Prerelease(v) != "" {
+	if !stableVersion(v) {
 		return "", fmt.Errorf("expected a stable v1.x.y version, got %q", v)
 	}
 	var want []string
@@ -243,6 +249,10 @@ func validate(dirs []string) (string, error) {
 	return v, nil
 }
 
+func stableVersion(v string) bool {
+	return semver.Major(v) == "v1" && semver.Canonical(v) == v && semver.Prerelease(v) == ""
+}
+
 type release struct {
 	dirs         []string
 	version, sha string
@@ -254,7 +264,7 @@ func cleanCommit() (string, error) {
 		return "", err
 	}
 	if len(status) != 0 {
-		return "", errors.New("release preview requires a clean checkout of the reviewed commit")
+		return "", errors.New("release requires a clean checkout of the reviewed commit")
 	}
 	sha, err := exec.Command("git", "rev-parse", "HEAD").Output()
 	return strings.TrimSpace(string(sha)), err

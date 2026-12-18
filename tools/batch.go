@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -21,37 +20,54 @@ type batch struct {
 	assets                []asset
 }
 
-func (r release) plan() (batch, error) {
-	b := batch{release: r, tag: "contrib-" + r.version, title: "Waitfor Contrib " + r.version}
-	if os.Getenv("APPROVED") != r.sha {
-		return b, fmt.Errorf("APPROVED must equal the full HEAD commit %s", r.sha)
-	}
-	var names []string
+func (r release) batch(out string) batch {
+	b := batch{release: r, out: out, tag: "contrib-" + r.version, title: "Waitfor Contrib " + r.version}
 	for _, dir := range r.dirs {
 		b.refs = append(b.refs, "refs/tags/"+dir+"/"+r.version)
+	}
+	b.refs = append(b.refs, "refs/tags/"+b.tag)
+	return b
+}
+
+func (r release) archives() []string {
+	var names []string
+	for _, dir := range r.dirs {
 		for _, target := range targets {
 			name, _ := target.names(dir, r.version)
 			names = append(names, name)
 		}
 	}
-	b.refs = append(b.refs, "refs/tags/"+b.tag)
+	return names
+}
+
+func (b *batch) inspectAssets() error {
+	info, err := os.Lstat(b.out)
+	if err != nil || !info.IsDir() {
+		return fmt.Errorf("OUT must be an existing directory, not a symlink: %s", b.out)
+	}
+	b.assets, _, err = inspect(b.out, b.archives(), true)
+	return err
+}
+
+// Local previews take an existing directory. The workflows always construct
+// their own private batch, either from source or from the reviewed release.
+func (r release) plan() (batch, error) {
+	if os.Getenv("APPROVED") != r.sha {
+		return batch{}, fmt.Errorf("APPROVED must equal the full HEAD commit %s", r.sha)
+	}
 	out, err := outsideCheckout("OUT", os.Getenv("OUT"))
 	if err != nil {
-		return b, err
+		return batch{}, err
 	}
-	info, err := os.Lstat(out)
-	if err != nil || !info.IsDir() {
-		return b, fmt.Errorf("OUT must be an existing directory, not a symlink: %s", out)
-	}
-	b.out = out
-	b.assets, _, err = inspect(out, names, true)
+	b := r.batch(out)
+	err = b.inspectAssets()
 	return b, err
 }
 
 // checksums.txt sorts before every waitfor-* archive.
 func (b batch) message() string { return "checksums.txt SHA256 " + b.assets[0].digest }
 
-func (r release) publishBatch(action string) error {
+func (r release) previewBatch(action string) error {
 	b, err := r.plan()
 	if err != nil {
 		return err
@@ -59,67 +75,31 @@ func (r release) publishBatch(action string) error {
 	if action == "release-images" {
 		return b.images(os.Getenv("IMAGES"))
 	}
-	if action == "release-plan" {
-		if err := b.verifyBuild(); err != nil {
-			return fmt.Errorf("cannot verify release plan: %w", err)
-		}
-		fmt.Printf("version %s\ncommit %s\nbatch %s\ntitle %s\n%s\n", b.version, b.sha, b.tag, b.title, b.message())
-		for _, ref := range b.refs {
-			fmt.Println("ref", ref)
-		}
-		for _, a := range b.assets {
-			fmt.Println("asset", a.name)
-		}
-		return nil
+	if err := b.verifyBuild(); err != nil {
+		return fmt.Errorf("cannot verify release plan: %w", err)
 	}
-	var id int64
-	if action == "release-publish" || action == "release-publish-images" {
-		id, err = strconv.ParseInt(os.Getenv("DRAFT_ID"), 10, 64)
-		if err != nil || id <= 0 {
-			return errors.New("set DRAFT_ID to the reviewed numeric release ID")
-		}
+	fmt.Printf("version %s\ncommit %s\nbatch %s\ntitle %s\n%s\n", b.version, b.sha, b.tag, b.title, b.message())
+	for _, ref := range b.refs {
+		fmt.Println("ref", ref)
 	}
-	var images string
-	if action == "release-publish-images" {
-		if images, err = imageSource(b.out, os.Getenv("IMAGES")); err != nil {
-			return err
-		}
+	for _, a := range b.assets {
+		fmt.Println("asset", a.name)
 	}
-	if err := b.notes(os.Getenv("NOTES")); err != nil {
-		return err
-	}
-	if err := b.verifyTags(); err != nil {
-		return err
-	}
-	if action == "release-publish-images" {
-		return b.publishImages(id, images)
-	}
-	return b.reconcile(id)
+	return nil
 }
 
-func (b *batch) notes(path string) error {
-	path, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return fmt.Errorf("NOTES must name the reviewed Markdown file: %w", err)
-	}
-	path, err = filepath.Abs(path)
-	if err != nil {
-		return err
-	}
-	rel, err := filepath.Rel(b.out, path)
-	if err != nil || filepath.IsLocal(rel) {
-		return errors.New("NOTES must be outside OUT")
-	}
-	info, err := os.Stat(path)
+func (b *batch) notes() error {
+	path := "docs/releases/" + b.version + ".md"
+	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
-		return errors.New("NOTES must be a regular file")
+		return fmt.Errorf("expected reviewed release notes at %s", path)
 	}
-	data, err := os.ReadFile(path)
+	data, err := exec.Command("git", "cat-file", "blob", b.sha+":"+path).Output()
 	if err != nil {
-		return err
+		return fmt.Errorf("read %s at %s: %w", path, b.sha, err)
 	}
 	if !utf8.Valid(data) || len(bytes.TrimSpace(data)) == 0 {
-		return errors.New("NOTES must contain UTF-8 Markdown")
+		return errors.New("release notes must contain UTF-8 Markdown")
 	}
 	var body strings.Builder
 	fmt.Fprintf(&body, "%s\n\n## Standalone commands %s\n\nCommit %s\n\n", strings.TrimRight(string(data), "\r\n"), b.version, b.sha)
@@ -139,52 +119,4 @@ func git(args ...string) (string, error) {
 		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
 	return strings.TrimSpace(string(data)), nil
-}
-
-func (b batch) verifyTags() error {
-	origin, err := git("config", "--get-all", "remote.origin.url")
-	if err != nil {
-		return err
-	}
-	switch strings.TrimSuffix(origin, ".git") {
-	case "https://github.com/" + repository, "git@github.com:" + repository, "ssh://git@github.com/" + repository:
-	default:
-		return fmt.Errorf("expected origin to be github.com/%s, check the release clone", repository)
-	}
-	remote, err := git("ls-remote", "--tags", "origin")
-	if err != nil {
-		return err
-	}
-	ids := map[string]string{}
-	for line := range strings.SplitSeq(remote, "\n") {
-		oid, ref, ok := strings.Cut(line, "\t")
-		if ok {
-			ids[ref] = oid
-		}
-	}
-	for _, ref := range b.refs {
-		// Read the identity, embedded name, direct target and message from
-		// the very object whose signature Git verifies.
-		data, err := git("verify-tag", "--format=%(objectname)%0a%(tag)%0a%(*objectname)%0a%(contents)%00%(contents:signature)", ref)
-		if err != nil {
-			return err
-		}
-		fields := strings.SplitN(data, "\n", 4)
-		if len(fields) != 4 || "refs/tags/"+fields[1] != ref || fields[2] != b.sha {
-			return fmt.Errorf("%s must be a signed tag of %s with that exact name", ref, b.sha)
-		}
-		if fields[1] == b.tag {
-			// Git's subject formatter folds lines. Compare the actual signed text.
-			contents, signature, ok := strings.Cut(fields[3], "\x00")
-			if !ok || strings.TrimRight(contents, "\n") != b.message()+"\n"+signature {
-				return fmt.Errorf("%s signed checksum mismatch, inspect the tag and restore the reviewed batch (local %s)", ref, b.message())
-			}
-		}
-		for name, want := range map[string]string{ref: fields[0], ref + "^{}": b.sha} {
-			if ids[name] != want {
-				return fmt.Errorf("remote %s is %q, expected %s, inspect the atomic push before continuing", name, ids[name], want)
-			}
-		}
-	}
-	return nil
 }

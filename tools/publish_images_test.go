@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,14 +26,7 @@ func (f *fakeRegistry) tunnelLog() []string {
 	return slices.Clone(f.tunnels)
 }
 
-// localImage reads a retained layout with the OCI spec types only.
-type localImage struct {
-	ref, index string
-	manifests  []oci.Descriptor
-	blobs      string
-}
-
-func readLocalImage(t *testing.T, root, dir string) localImage {
+func firstManifestPath(t *testing.T, root, dir string) string {
 	t.Helper()
 	path := filepath.Join(root, "waitfor-"+dir)
 	var outer, index oci.Index
@@ -46,70 +38,71 @@ func readLocalImage(t *testing.T, root, dir string) localImage {
 	if err := json.Unmarshal([]byte(read(t, filepath.Join(blobs, digest.Encoded()))), &index); err != nil {
 		t.Fatal(err)
 	}
-	ref := "ghcr.io/go-waitfor/waitfor-" + dir + ":" + outer.Manifests[0].Annotations[oci.AnnotationRefName]
-	return localImage{ref, digest.String(), index.Manifests, blobs}
+	return filepath.Join(blobs, index.Manifests[0].Digest.Encoded())
 }
 
-func (l localImage) summary(status string) string {
-	s := fmt.Sprintf("%s@%s %s\n", l.ref, l.index, status)
-	for _, m := range l.manifests {
-		s += fmt.Sprintf("  %s/%s %s\n", m.Platform.OS, m.Platform.Architecture, m.Digest)
-	}
-	return s
-}
-
-// independentRead resolves each reference by tag and by digest straight from
-// the registry's storage and compares every byte with the retained files.
-func independentRead(t *testing.T, f *fakeRegistry, images, out string, dirs []string) {
+// Independently resolve every published tag and digest and compare the
+// original GitHub asset bytes with each layer returned by the registry.
+func (r rehearsal) verifyRegistry(t *testing.T, f *fakeRegistry, summary string) {
 	t.Helper()
-	get := func(path string) ([]byte, string) {
+	get := func(path, media string) []byte {
 		t.Helper()
-		status, data, media := f.direct(http.MethodGet, path, "", nil)
-		if status != http.StatusOK {
-			t.Fatalf("GET %s: %d %s", path, status, data)
+		status, data, got := f.direct(http.MethodGet, path, "", nil)
+		if status != http.StatusOK || (media != "" && media != got) {
+			t.Fatalf("GET %s: %d %s", path, status, got)
 		}
-		return data, media
+		return data
 	}
-	for _, dir := range dirs {
-		local := readLocalImage(t, images, dir)
-		repo := "/v2/go-waitfor/waitfor-" + dir
-		tag := strings.TrimPrefix(local.ref, "ghcr.io/go-waitfor/waitfor-"+dir+":")
-		for _, ref := range []string{tag, local.index} {
-			data, media := get(repo + "/manifests/" + ref)
-			equal(t, media, oci.MediaTypeImageIndex)
-			equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256(data)), local.index)
+	digest := func(data []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(data)) }
+	attempts, accepted := tagPuts(f.log(), r.version)
+	if len(attempts) != len(r.dirs) || len(accepted) != len(r.dirs) {
+		t.Fatalf("tag assignments: %v %v", attempts, accepted)
+	}
+	for _, dir := range r.dirs {
+		name := "go-waitfor/waitfor-" + dir
+		if attempts[name] != 1 || accepted[name] != 1 {
+			t.Fatalf("%s: not assigned exactly once", name)
 		}
-		data, _ := get(repo + "/manifests/" + local.index)
+		repo := "/v2/" + name
+		data := get(repo+"/manifests/"+r.version, oci.MediaTypeImageIndex)
+		indexID := digest(data)
+		if !strings.Contains(summary, "ghcr.io/"+name+":"+r.version+"@"+indexID+" ") {
+			t.Fatal(summary)
+		}
+		equal(t, digest(get(repo+"/manifests/"+indexID, oci.MediaTypeImageIndex)), indexID)
 		var index oci.Index
 		if err := json.Unmarshal(data, &index); err != nil || len(index.Manifests) != 2 {
 			t.Fatalf("%s index: %v", dir, err)
 		}
 		for i, arch := range []string{"amd64", "arm64"} {
 			d := index.Manifests[i]
-			if d.Platform == nil || d.Platform.OS != "linux" || d.Platform.Architecture != arch || d.Digest != local.manifests[i].Digest {
+			if d.Platform == nil || d.Platform.OS != "linux" || d.Platform.Architecture != arch ||
+				!strings.Contains(summary, "linux/"+arch+" "+d.Digest.String()) {
 				t.Fatalf("%s: unexpected platform %+v", dir, d)
 			}
-			raw, media := get(repo + "/manifests/" + d.Digest.String())
-			equal(t, media, oci.MediaTypeImageManifest)
-			equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256(raw)), d.Digest.String())
+			raw := get(repo+"/manifests/"+d.Digest.String(), oci.MediaTypeImageManifest)
+			equal(t, digest(raw), d.Digest.String())
 			var m oci.Manifest
 			if err := json.Unmarshal(raw, &m); err != nil || len(m.Layers) != 1 {
 				t.Fatalf("%s/%s: %v", dir, arch, err)
 			}
-			config, _ := get(repo + "/blobs/" + m.Config.Digest.String())
-			equal(t, string(config), read(t, filepath.Join(local.blobs, m.Config.Digest.Encoded())))
+			config := get(repo+"/blobs/"+m.Config.Digest.String(), "")
+			equal(t, digest(config), m.Config.Digest.String())
 			var c oci.Image
 			if err := json.Unmarshal(config, &c); err != nil || c.OS != "linux" || c.Architecture != arch ||
+				c.Config.Labels[oci.AnnotationRevision] != r.sha || c.Config.Labels[oci.AnnotationVersion] != r.version ||
 				!slices.Equal(c.Config.Entrypoint, []string{"/waitfor-" + dir}) {
 				t.Fatalf("%s/%s config: %v %+v", dir, arch, err, c)
 			}
-			layer, _ := get(repo + "/blobs/" + m.Layers[0].Digest.String())
-			archive := filepath.Join(out, fmt.Sprintf("waitfor-%s_1.23.4_linux_%s.tar.gz", dir, arch))
+			layer := get(repo+"/blobs/"+m.Layers[0].Digest.String(), "")
+			equal(t, digest(layer), m.Layers[0].Digest.String())
+			archive := filepath.Join(r.service+".assets", fmt.Sprintf("waitfor-%s_%s_linux_%s.tar.gz", dir, r.version[1:], arch))
 			if !bytes.Equal(layer, []byte(read(t, archive))) {
 				t.Fatalf("%s/%s layer differs from %s", dir, arch, archive)
 			}
 		}
 	}
+	t.Logf("verified %d image indexes, %d platform manifests and their original archive layers\n%s", len(r.dirs), 2*len(r.dirs), summary)
 }
 
 // substitute keeps the original layers and rewrites the fs entrypoint, then
@@ -191,151 +184,22 @@ func substitute(t *testing.T, images string) (string, string, string) {
 	return root, digest.String(), om.Manifests[0].Digest.String()
 }
 
-// exerciseRegistry runs the real publisher through Make against loopback
-// registries after exerciseGitHub has published reviewed release 42.
-func exerciseRegistry(t *testing.T, base, images string, names []string) {
-	out, sha, path := os.Getenv("OUT"), os.Getenv("APPROVED"), os.Getenv("FAKE_GH")
-	dirs := []string{"alpha", "bravo", "fs"}
-	github := loadService(t, path)
-	builds := read(t, filepath.Join(base, "builds"))
-	refs := runCmd(t, "git", "show-ref")
-	retained := t.TempDir()
-	for _, dir := range []string{out, images} {
-		runCmd(t, "cp", "-R", dir, filepath.Join(retained, filepath.Base(dir)))
-	}
-
-	// The test executable answers as the configured credential helper.
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := t.TempDir()
-	if err := os.Symlink(exe, filepath.Join(bin, "docker-credential-waitfor-fixture")); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	creds, docker := t.TempDir(), t.TempDir()
-	t.Setenv("FAKE_CREDENTIALS", creds)
-	const config = `{"credHelpers":{"ghcr.io":"waitfor-fixture"}}`
-	write(t, filepath.Join(docker, "config.json"), config)
-	t.Setenv("DOCKER_CONFIG", docker)
-	t.Setenv("SSL_CERT_DIR", t.TempDir())
-	t.Setenv("IMAGES", images)
-	t.Setenv("DRAFT_ID", "42")
-	for _, key := range []string{"NO_PROXY", "no_proxy", "HTTP_PROXY", "http_proxy", "REGISTRY_AUTH_FILE"} {
-		t.Setenv(key, "")
-	}
-	var secrets []string
-	use := func(t *testing.T) *fakeRegistry {
+func layoutFailures(t *testing.T, b batch, images string) {
+	rejectLayout := func(t *testing.T, root, reason string) {
 		t.Helper()
-		f := newFakeRegistry(t)
-		secrets = append(secrets, f.secret)
-		write(t, filepath.Join(creds, "secret"), f.secret)
-		for _, key := range []string{"HTTPS_PROXY", "https_proxy"} {
-			t.Setenv(key, f.proxy.URL)
-		}
-		t.Setenv("SSL_CERT_FILE", f.caFile)
-		return f
-	}
-	publish := func(t *testing.T, f *fakeRegistry, reason string, args ...string) string {
-		t.Helper()
-		cmd := exec.Command("make", append([]string{"-s", "release-publish-images"}, args...)...)
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		err := cmd.Run()
-		for _, secret := range secrets {
-			if strings.Contains(stdout.String()+stderr.String(), secret) {
-				t.Fatal("credential printed")
-			}
-		}
-		if reason == "" && err != nil {
-			t.Fatalf("%v\n%s", err, &stderr)
-		}
-		if reason != "" && (err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), reason)) {
-			t.Fatalf("expected %q and no summary, got %v\nstdout %s\nstderr %s", reason, err, &stdout, &stderr)
-		}
-		if f != nil {
-			t.Logf("%d registry writes in total\n%s", len(writes(f.log())), &stderr)
-		}
-		return stdout.String()
-	}
-	untouched := func(t *testing.T, f *fakeRegistry) {
-		t.Helper()
-		if len(f.log()) != 0 || len(f.tunnelLog()) != 0 {
-			t.Fatalf("registry contacted: %v %v", f.log(), f.tunnelLog())
-		}
-		if _, err := os.Stat(filepath.Join(creds, "calls")); !os.IsNotExist(err) {
-			t.Fatalf("credential helper called: %v", err)
+		if err := b.checkLayouts(root); err == nil || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("expected %q, got %v", reason, err)
 		}
 	}
-
-	t.Run("approval failures", func(t *testing.T) {
-		f := use(t)
-		parent := runCmd(t, "git", "rev-parse", sha+"^")
-		publish(t, f, "APPROVED must equal", "APPROVED="+parent)
-		publish(t, f, "MODULE", "MODULE=fs")
-		reject(t, "separately", "make", "release-publish", "release-publish-images")
-		reject(t, "invoke release-publish-images separately", "make", "release-images", "release-publish-images")
-		publish(t, f, "DRAFT_ID", "DRAFT_ID=")
-		publish(t, f, "expected reviewed ID 43", "DRAFT_ID=43")
-		publish(t, f, "absolute", "IMAGES=relative")
-		publish(t, f, "existing release-images directory", "IMAGES="+filepath.Join(base, "absent images"))
-		publish(t, f, "separate directories", "IMAGES="+out)
-		publish(t, f, "NOTES", "NOTES="+filepath.Join(base, "absent.md"))
-
-		// An unsigned batch tag, then a retained batch the signature does not cover.
-		tag := "refs/tags/contrib-v1.23.4"
-		signed := runCmd(t, "git", "rev-parse", tag)
-		message := runCmd(t, "git", "tag", "-l", "--format=%(contents:subject)", "contrib-v1.23.4")
-		runCmd(t, "git", "tag", "-f", "-a", "contrib-v1.23.4", sha, "-m", message)
-		publish(t, f, "verify-tag")
-		runCmd(t, "git", "update-ref", tag, signed)
-		other := filepath.Join(t.TempDir(), "other batch")
-		runCmd(t, "cp", "-R", out, other)
-		write(t, filepath.Join(other, names[1]), "changed")
-		if err := os.Remove(filepath.Join(other, names[0])); err != nil {
-			t.Fatal(err)
-		}
-		if err := checksums(other, names[1:]); err != nil {
-			t.Fatal(err)
-		}
-		publish(t, f, "signed checksum mismatch", "OUT="+other)
-
-		// GitHub must already hold the complete, published release.
-		for _, tc := range []struct {
-			reason string
-			change func(*service)
-		}{
-			{"still a draft", func(s *service) { s.Record.Draft = true }},
-			{"digest", func(s *service) { s.Assets[18].Digest = "sha256:wrong" }},
-			{"missing", func(s *service) { s.Assets = s.Assets[:18] }},
-			{"notes differ", func(s *service) { s.Record.Body = "changed" }},
-		} {
-			bad := loadService(t, path)
-			tc.change(&bad)
-			bad.save(t, path)
-			publish(t, f, tc.reason)
-			github.save(t, path)
-		}
-		t.Setenv("DOCKER_CONFIG", t.TempDir())
-		write(t, filepath.Join(os.Getenv("DOCKER_CONFIG"), "config.json"), "{}")
-		publish(t, f, "no credentials for ghcr.io")
-		untouched(t, f)
-	})
-
 	t.Run("retained marker", func(t *testing.T) {
-		f := use(t)
-		remoteRefs := runCmd(t, "git", "ls-remote", "origin")
-		notes := read(t, os.Getenv("NOTES"))
-		// A bad final member must stop the whole batch before credential lookup.
+		// A bad final member must stop the whole batch.
 		const marker = "waitfor-fs/oci-layout"
 		original := read(t, filepath.Join(images, marker))
 		rejectMarker := func(t *testing.T, root, reason string) {
 			t.Helper()
 			before := filepath.Join(t.TempDir(), "rejected images")
 			runCmd(t, "cp", "-R", root, before)
-			publish(t, f, "retained layout waitfor-fs: "+reason, "IMAGES="+root)
-			untouched(t, f)
+			rejectLayout(t, root, "retained layout waitfor-fs: "+reason)
 			runCmd(t, "diff", "-r", before, root)
 		}
 		for _, tc := range []struct{ name, data string }{
@@ -370,14 +234,11 @@ func exerciseRegistry(t *testing.T, base, images string, names []string) {
 			t.Fatal(err)
 		}
 		equal(t, link, target)
-		equal(t, runCmd(t, "git", "ls-remote", "origin"), remoteRefs)
-		equal(t, read(t, os.Getenv("NOTES")), notes)
 	})
 
 	t.Run("image substitution", func(t *testing.T) {
-		f := use(t)
 		root, changed, original := substitute(t, images)
-		publish(t, f, "retained layout waitfor-fs: references index "+changed+` for "v1.23.4", expected index `+original, "IMAGES="+root)
+		rejectLayout(t, root, "retained layout waitfor-fs: references index "+changed+` for "v1.23.4", expected index `+original)
 		// Each change returns the diagnostic it must produce.
 		for _, change := range []func(string) string{
 			func(root string) string { // an extra member
@@ -398,8 +259,7 @@ func exerciseRegistry(t *testing.T, base, images string, names []string) {
 				return "retained layout waitfor-alpha: " + blobs + " contains [" + strings.Repeat("0", 64)
 			},
 			func(root string) string { // a symlinked blob with the right bytes
-				local := readLocalImage(t, root, "alpha")
-				blob := filepath.Join(local.blobs, local.manifests[0].Digest.Encoded())
+				blob := firstManifestPath(t, root, "alpha")
 				copied := filepath.Join(t.TempDir(), "copied")
 				runCmd(t, "cp", blob, copied)
 				if err := os.Remove(blob); err != nil {
@@ -413,94 +273,86 @@ func exerciseRegistry(t *testing.T, base, images string, names []string) {
 		} {
 			root := filepath.Join(t.TempDir(), "changed images")
 			runCmd(t, "cp", "-R", images, root)
-			publish(t, f, change(root), "IMAGES="+root)
+			rejectLayout(t, root, change(root))
 		}
-		untouched(t, f)
 	})
+}
 
-	tagPath := func(dir string) string { return "/v2/go-waitfor/waitfor-" + dir + "/manifests/v1.23.4" }
-	t.Run("whole set stops before writes", func(t *testing.T) {
+func (r rehearsal) registryRecovery(t *testing.T) {
+	tagPath := func(dir string) string { return "/v2/go-waitfor/waitfor-" + dir + "/manifests/" + r.version }
+	t.Run("approval failures", func(t *testing.T) {
+		f := loopback(t)
+		github := loadService(t, r.service)
+		r.job(t, "release-publish-images", "MODULE", "MODULE=fs")
+		r.job(t, "release-publish-images", "DRAFT_ID", "DRAFT_ID=")
+		r.job(t, "release-publish-images", "expected reviewed ID 43", "DRAFT_ID=43")
 		for _, tc := range []struct {
 			reason string
-			setup  func(*testing.T, *fakeRegistry)
+			change func(*service)
 		}{
-			{"conflicting content is never replaced", func(t *testing.T, f *fakeRegistry) {
-				f.seed(t, tagPath("fs"), oci.MediaTypeImageIndex, []byte(`{"schemaVersion":2,"mediaType":"`+oci.MediaTypeImageIndex+`","manifests":[]}`))
-			}},
-			{"access denied", func(t *testing.T, f *fakeRegistry) { f.inject(&fault{"GET", tagPath("bravo"), "deny", nil}) }},
-			{"inconclusive response", func(t *testing.T, f *fakeRegistry) { f.inject(&fault{"GET", tagPath("fs"), "bare404", nil}) }},
-			{"transient registry failure", func(t *testing.T, f *fakeRegistry) {
-				f.inject(&fault{"GET", tagPath("fs"), "unavailable", nil})
-			}},
+			{"still a draft", func(s *service) { s.Record.Draft = true }},
+			{"digest", func(s *service) { s.Assets[len(s.Assets)-1].Digest = "sha256:wrong" }},
+			{"missing", func(s *service) { s.Assets = s.Assets[1:] }},
+			{"notes differ", func(s *service) { s.Record.Body = "changed" }},
+		} {
+			bad := loadService(t, r.service)
+			tc.change(&bad)
+			bad.save(t, r.service)
+			r.job(t, "release-publish-images", tc.reason)
+			github.save(t, r.service)
+		}
+		t.Setenv("GITHUB_TOKEN", "")
+		r.job(t, "release-publish-images", "no credentials for ghcr.io")
+		if len(f.log()) != 0 || len(f.tunnelLog()) != 0 {
+			t.Fatalf("registry contacted: %v %v", f.log(), f.tunnelLog())
+		}
+	})
+	t.Run("whole set stops before writes", func(t *testing.T) {
+		for _, tc := range []struct {
+			reason, fault string
+		}{
+			{"conflicting content is never replaced", ""},
+			{"access denied", "deny"},
+			{"inconclusive response", "bare404"},
+			{"transient registry failure", "unavailable"},
 		} {
 			t.Run(tc.reason, func(t *testing.T) {
-				f := use(t)
-				tc.setup(t, f)
-				publish(t, f, tc.reason)
+				f := loopback(t)
+				if tc.fault == "" {
+					f.seed(t, tagPath("net"), oci.MediaTypeImageIndex, []byte(`{"schemaVersion":2,"mediaType":"`+oci.MediaTypeImageIndex+`","manifests":[]}`))
+				} else {
+					f.inject(&fault{"GET", tagPath("net"), tc.fault, nil})
+				}
+				r.job(t, "release-publish-images", tc.reason)
 				if w := writes(f.log()); len(w) != 0 {
 					t.Fatalf("wrote %v", w)
 				}
-				status, _, _ := f.direct(http.MethodGet, tagPath("alpha"), "", nil)
-				equal(t, fmt.Sprint(status), "404")
 			})
 		}
 	})
-
-	var want strings.Builder
-	for _, dir := range dirs {
-		want.WriteString(readLocalImage(t, images, dir).summary("published"))
-	}
-	present := strings.ReplaceAll(want.String(), " published\n", " present\n")
-	t.Run("happy path", func(t *testing.T) {
-		f := use(t)
-		equal(t, publish(t, f, ""), want.String())
-		independentRead(t, f, images, out, dirs)
-		before := len(f.log())
-		equal(t, publish(t, f, ""), present)
-		if w := writes(f.log()[before:]); len(w) != 0 {
-			t.Fatalf("completed batch wrote %v", w)
-		}
-		t.Logf("published and re-verified read-only\n%s", want.String())
-	})
-
 	t.Run("interrupted publication", func(t *testing.T) {
-		f := use(t)
+		f := loopback(t)
 		counts := func() int { return len(writes(f.log())) }
-		f.inject(&fault{"PUT", tagPath("alpha"), "lose", nil},
-			&fault{"PATCH", "/v2/go-waitfor/waitfor-bravo/blobs/uploads/", "interrupt", nil})
-		publish(t, f, "uncertain write")
+		f.inject(&fault{"PUT", tagPath("fs"), "lose", nil},
+			&fault{"PATCH", "/v2/go-waitfor/waitfor-net/blobs/uploads/", "interrupt", nil})
+		r.job(t, "release-publish-images", "uncertain write")
 		first := counts()
-		f.inject(&fault{"PUT", tagPath("bravo"), "lose", &fault{"GET", tagPath("bravo"), "unavailable", nil}})
-		publish(t, f, "uncertain write of ghcr.io/go-waitfor/waitfor-bravo:v1.23.4")
-		second := counts()
-		third := publish(t, f, "")
-		equal(t, third, strings.Replace(present, readLocalImage(t, images, "fs").summary("present"), readLocalImage(t, images, "fs").summary("published"), 1))
-		after := counts()
-		equal(t, publish(t, f, ""), present)
-		if counts() != after {
-			t.Fatalf("completed batch wrote %v", writes(f.log())[after:])
+		if loadService(t, r.service).Record.Draft {
+			t.Fatal("GitHub publication rolled back")
 		}
-		independentRead(t, f, images, out, dirs)
-		attempts, accepted := tagPuts(f.log(), "v1.23.4")
-		equal(t, fmt.Sprint(attempts), "map[go-waitfor/waitfor-alpha:1 go-waitfor/waitfor-bravo:1 go-waitfor/waitfor-fs:1]")
-		equal(t, fmt.Sprint(accepted), fmt.Sprint(attempts))
+		f.inject(&fault{"PUT", tagPath("net"), "lose", &fault{"GET", tagPath("net"), "unavailable", nil}})
+		r.job(t, "release-publish-images", "uncertain write of ghcr.io/go-waitfor/waitfor-net:"+r.version)
+		second := counts()
+		present := r.job(t, "release-publish-images", "")
+		r.verifyRegistry(t, f, present)
+		if strings.Count(present, " present\n") != len(r.dirs) || counts() != second {
+			t.Fatalf("completed batch wrote %v\n%s", writes(f.log())[second:], present)
+		}
 		for _, w := range writes(f.log()) {
 			if w.Method == http.MethodDelete {
 				t.Fatalf("deleted %s", w.Path)
 			}
 		}
-		t.Logf("registry writes per attempt: %d, %d, %d, 0; one accepted assignment per tag", first, second-first, after-second)
+		t.Logf("registry writes per attempt: %d, %d, 0; one accepted assignment per tag", first, second-first)
 	})
-
-	// Everything outside the loopback registries stays exactly as reviewed.
-	equal(t, fmt.Sprint(loadService(t, path).Writes), fmt.Sprint(github.Writes))
-	equal(t, read(t, filepath.Join(base, "builds")), builds)
-	runCmd(t, "diff", "-r", filepath.Join(retained, filepath.Base(out)), out)
-	runCmd(t, "diff", "-r", filepath.Join(retained, filepath.Base(images)), images)
-	equal(t, runCmd(t, "git", "status", "--porcelain"), "")
-	equal(t, runCmd(t, "git", "show-ref"), refs)
-	equal(t, read(t, filepath.Join(docker, "config.json")), config)
-	for _, call := range strings.Split(strings.TrimSpace(read(t, filepath.Join(creds, "calls"))), "\n") {
-		equal(t, call, "get ghcr.io")
-	}
 }

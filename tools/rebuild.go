@@ -19,7 +19,8 @@ func rebuildCommand(dir, name string, args ...string) *exec.Cmd {
 	env := slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return strings.HasPrefix(key, "GIT_") || strings.HasPrefix(key, "MAKE") ||
-			key == "MFLAGS" || key == "GNUMAKEFLAGS" || key == "OUT" || key == "IMAGES" || key == "APPROVED"
+			key == "MFLAGS" || key == "GNUMAKEFLAGS" || key == "OUT" || key == "IMAGES" || key == "APPROVED" ||
+			key == "GH_TOKEN" || key == "GITHUB_TOKEN"
 	})
 	cmd.Env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_ALLOW_PROTOCOL=file", "GIT_NO_REPLACE_OBJECTS=1")
@@ -46,11 +47,21 @@ func (b batch) verifyBuild() (err error) {
 	for _, args := range [][]string{
 		{"init", "-q", "--template="},
 		{"fetch", "-q", "--no-tags", root, b.sha},
-		{"checkout", "-q", "--detach", "FETCH_HEAD"},
+		{"checkout", "-q", "-b", "reviewed", "FETCH_HEAD"},
+		{"config", "user.name", "github-actions[bot]"},
+		{"config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"},
 	} {
 		if err := rebuildCommand(repo, "git", args...).Run(); err != nil {
 			return fmt.Errorf("git %s for independent build: %w", args[0], err)
 		}
+	}
+	// Multimod needs a branch and can skip preparation when tags exist.
+	// Compare trees because an unchanged set still gets an empty commit.
+	if err := rebuildCommand(repo, "multimod", "prerelease", "--module-set-names", "stable-v1").Run(); err != nil {
+		return fmt.Errorf("multimod prerelease: %w", err)
+	}
+	if err := rebuildCommand(repo, "git", "diff", "--exit-code", b.sha, "prerelease_stable-v1_"+b.version).Run(); err != nil {
+		return fmt.Errorf("multimod preparation differs from %s, review the changes before releasing: %w", b.sha, err)
 	}
 	head, err := rebuildCommand(repo, "git", "rev-parse", "HEAD").Output()
 	if err != nil {
@@ -73,11 +84,11 @@ func (b batch) verifyBuild() (err error) {
 
 // Recheck the entire retained batch and caller after a build or image assembly.
 func (b batch) revalidate() error {
-	current, err := b.plan()
-	if err != nil {
+	current := b
+	if err := current.inspectAssets(); err != nil {
 		return err
 	}
-	if current.out != b.out || !slices.Equal(current.assets, b.assets) {
+	if !slices.Equal(current.assets, b.assets) {
 		return errors.New("retained batch changed during verification")
 	}
 	sha, err := cleanCommit()

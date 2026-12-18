@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/authn/github"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
@@ -154,7 +155,7 @@ type registryClient struct {
 }
 
 func productionRegistry(log io.Writer) registryClient {
-	return registryClient{authn.DefaultKeychain, remote.DefaultTransport, log}
+	return registryClient{github.Keychain, remote.DefaultTransport, log}
 }
 
 type repoClient struct {
@@ -171,7 +172,7 @@ func (c registryClient) connect(ctx context.Context, img memberImage) (*repoClie
 		return nil, fmt.Errorf("%s: cannot read the configured registry credentials: %w", repo, err)
 	}
 	if auth == authn.Anonymous {
-		return nil, fmt.Errorf("no credentials for %s, configure a Docker credential helper for it", repo.RegistryStr())
+		return nil, fmt.Errorf("no credentials for %s, set the image job GITHUB_TOKEN", repo.RegistryStr())
 	}
 	// A wrapper reuses this token and suppresses the library's own retry,
 	// logging and user-agent layers. A write is never replayed automatically.
