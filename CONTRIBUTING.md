@@ -11,6 +11,7 @@ make modules                 # sorted integration directories
 make workspace               # optional, refresh the ignored go.work
 make check                   # repository checks and all integrations
 make check MODULE=fs         # repository checks and filesystem integration
+make -s release-review       # release state of versions.yaml against origin
 ```
 
 `make check` validates membership and command layout repository-wide.

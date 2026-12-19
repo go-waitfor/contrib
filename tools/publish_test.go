@@ -86,6 +86,9 @@ func TestReleaseRecovery(t *testing.T) {
 	f.job(t, "release-prepare", "dispatch SHA", "GITHUB_SHA="+strings.Repeat("0", 40))
 	f.job(t, "release-prepare", "stable-v1 version", "RELEASE_VERSION=v1.0.0")
 	f.job(t, "release-prepare", "MODULE", "MODULE=net")
+	runCmd(t, "git", "-C", f.remote, "update-ref", "refs/tags/contrib-v1.22.0", sha)
+	f.job(t, "release-prepare", "v1.23.4 must follow released v1.22.0 as v1.22.1 or v1.23.0")
+	runCmd(t, "git", "-C", f.remote, "update-ref", "-d", "refs/tags/contrib-v1.22.0")
 	equal(t, read(t, f.pushes), "")
 	equal(t, read(t, f.service), "{}")
 

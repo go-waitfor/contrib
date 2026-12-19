@@ -35,6 +35,10 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Check repository and integrations
         run: make check
+      - name: Review release metadata
+        if: matrix.full
+        shell: bash
+        run: make -s release-review | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Exercise onboarding and local releases
         if: matrix.full
         run: make test-foundation
