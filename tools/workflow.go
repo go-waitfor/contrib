@@ -114,6 +114,15 @@ func (r release) workflow(action string) (err error) {
 	if action == "release-prepare" && (r.sha != history[0] || os.Getenv("RELEASE_VERSION") != r.version) {
 		return fmt.Errorf("expected the dispatch SHA and stable-v1 version %s", r.version)
 	}
+	if action == "release-prepare" {
+		remote, err := tagIDs("origin")
+		if err != nil {
+			return err
+		}
+		if err := checkSequence(r.version, releasedVersions(remote)); err != nil {
+			return err
+		}
+	}
 	// A valid Go module path can still be an invalid GHCR repository.
 	// Detect that before publishing any part of the batch.
 	for _, dir := range r.dirs {

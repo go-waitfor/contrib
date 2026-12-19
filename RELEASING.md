@@ -11,13 +11,23 @@ with the batch notes. Every member gets that version, even if only one
 changed. Core and the general-purpose CLI version independently.
 [First-release notes](docs/releases/v1.0.0.md) are ready for review.
 
+The version must be the next patch or next minor after the highest
+released `contrib-<version>` tag. Any stable version may start the
+sequence. **Review release metadata** in the Check workflow enforces this
+on every pull request. While a release is pending, its job summary shows
+the exact title, tags, assets and release body that Prepare will use. Review
+the notes there. Prepare pushes the tags before any draft exists, so after
+that, changing the notes takes a new version. Run `make -s release-review`
+for the same report locally.
+
 ## 1. Prepare release
 
 Select [Prepare release](https://github.com/go-waitfor/contrib/actions/workflows/prepare-release.yml)
 on `main` and enter the exact version, for example `v1.0.0`.
 
 **This makes the Go versions public.** The workflow pins the dispatch
-commit, checks all integrations, verifies membership with Multimod and
+commit, checks all integrations, rejects a version that does not follow
+the released sequence, verifies membership with Multimod and
 checks that Multimod preparation leaves the reviewed tree unchanged.
 It builds six archives per command, compares them and `checksums.txt`
 byte for byte with an independent build, then pushes all annotated
@@ -106,13 +116,15 @@ set -eu
 work=$(mktemp -d)
 sha=$(git rev-parse HEAD)
 make release-check
+make -s release-review
 make release-artifacts OUT="$work/dist"
 (cd "$work/dist" && sha256sum -c checksums.txt)
 make release-plan APPROVED="$sha" OUT="$work/dist"
 make release-images APPROVED="$sha" OUT="$work/dist" IMAGES="$work/images"
 ```
 
-The last two commands each repeat the independent build with the same
+The review reads tags from `origin` and writes nothing. The last two
+commands each repeat the independent build with the same
 toolchain. The image preview validates each OCI layout against the
 expected image graph. Previews are disposable. Neither workflow takes
 local files or saved runner artifacts as inputs.

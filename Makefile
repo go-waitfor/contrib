@@ -16,9 +16,9 @@ $(error invoke each release operation separately)
 endif
 endif
 
-.PHONY: modules workspace check test-foundation release-check release-artifacts release-plan release-images release-resolve $(writers) install-tools
+.PHONY: modules workspace check test-foundation release-check release-review release-artifacts release-plan release-images release-resolve $(writers) install-tools
 
-modules workspace release-check release-resolve release-publish release-publish-images:
+modules workspace release-check release-review release-resolve release-publish release-publish-images:
 	@$(repo) $@
 
 release-artifacts release-plan release-images release-prepare:
@@ -26,7 +26,7 @@ release-artifacts release-plan release-images release-prepare:
 
 # Check the tooling before go run can compile an extra source, even an ignored one.
 .PHONY: release-tools
-release-check release-artifacts release-plan release-images release-resolve $(writers): release-tools
+release-check release-review release-artifacts release-plan release-images release-resolve $(writers): release-tools
 release-tools:
 	@set -eu; extra=$$(git ls-files --others -- 'tools/*.go'); \
 	if [ -n "$$extra" ]; then \
